@@ -49,7 +49,7 @@ function isOwner(userId) {
   return Boolean(OWNER_USER_ID) && userId === OWNER_USER_ID;
 }
 function canManage(i) {
-  return isOwner(i.user.id) || Boolean(i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+  return isOwner(i.user.id) || Boolean(i.memberPermissions?.has(PermissionFlagsBits.Administrator) || i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
 }
 function weekStartEastern() {
   const now = new Date();
