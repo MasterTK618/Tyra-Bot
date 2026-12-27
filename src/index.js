@@ -566,7 +566,7 @@ async function handleSettingsInteraction(i) {
     s.bloxlink_key = key;
     s.bloxlink_sync_status = "API key saved · not tested yet";
     await save();
-    return i.reply({ components: [settingsBloxlink(s)], flags: v2Flags(true) });
+    return i.update({ components: [settingsBloxlink(s)] });
   }
   if (action === "bloxlink_remove") {
     delete s.bloxlink_key;
@@ -592,7 +592,7 @@ async function handleSettingsInteraction(i) {
     s.weekly_minutes = weekly;
     s.weekly_messages = weeklyMessages;
     await save();
-    return i.reply({ components: [settingsGeneral(i.guild, s)], flags: v2Flags(true) });
+    return i.update({ components: [settingsGeneral(i.guild, s)] });
   }
   if (action === "permission_command" && i.isStringSelectMenu()) return i.update({ components: [settingsRolePicker(i.values[0])] });
   if (action.startsWith("role:") && i.isRoleSelectMenu()) {
