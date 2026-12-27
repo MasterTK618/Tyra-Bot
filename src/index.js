@@ -455,17 +455,16 @@ async function syncBloxlinkGuild(guild, settings) {
         headers: { Authorization: settings.bloxlink_key }
       });
       const data = await response.json().catch(() => ({}));
-      if (response.status === 404 || !data.robloxID) {
-        if (response.ok || response.status === 404) {
-          delete store().links[guild.id + ":" + member.id];
-          unlinked++;
-        } else {
-          failed++;
-        }
-      } else if (!response.ok || data.error) {
-        failed++;
+      if (response.status === 401 || response.status === 403 || data.error) {
         if (response.status === 401 || response.status === 403) throw new Error("Bloxlink rejected the API key (HTTP " + response.status + ").");
         if (response.status === 429) throw new Error("Bloxlink rate limit reached. Try again later.");
+        failed++;
+      } else if (response.status === 404 || (!data.robloxID && response.ok)) {
+        delete store().links[guild.id + ":" + member.id];
+        unlinked++;
+      } else if (!response.ok) {
+        if (response.status === 429) throw new Error("Bloxlink rate limit reached. Try again later.");
+        failed++;
       } else {
         const roblox = data.resolved?.roblox || {};
         const groups = Array.isArray(roblox.groups) ? roblox.groups : [];
@@ -490,7 +489,7 @@ async function syncBloxlinkGuild(guild, settings) {
       if (/rejected the API key|rate limit reached/.test(error.message)) throw error;
       console.warn("Bloxlink sync failed for member " + member.id + ":", error.message);
     }
-    if (checked % 40 === 0) await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise(resolve => setTimeout(resolve, 250));
   }
   settings.bloxlink_last_sync = new Date().toISOString();
   settings.bloxlink_sync_count = updated;
@@ -731,6 +730,21 @@ async function start() {
       }
     }
   }, { timezone: "America/New_York" });
+  setTimeout(async () => {
+    for (const [guildId, settings] of Object.entries(store().guilds)) {
+      const lastSync = settings.bloxlink_last_sync ? new Date(settings.bloxlink_last_sync).getTime() : 0;
+      if (!settings.bloxlink_key || Date.now() - lastSync < 24 * 60 * 60 * 1000) continue;
+      try {
+        const guild = await client.guilds.fetch(guildId);
+        const result = await syncBloxlinkGuild(guild, settings);
+        console.log("Catch-up Bloxlink refresh for " + guildId + ": " + JSON.stringify(result));
+      } catch (error) {
+        settings.bloxlink_sync_status = "Refresh failed: " + error.message.slice(0, 160);
+        await save().catch(() => {});
+        console.error("Catch-up Bloxlink refresh failed for " + guildId + ":", error);
+      }
+    }
+  }, 15000);
 }
 start().catch(e => { console.error("Tyra startup failed:", e); process.exit(1); });
 process.on("unhandledRejection", e => console.error("Unhandled rejection:", e));
