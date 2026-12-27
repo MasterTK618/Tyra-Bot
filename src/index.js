@@ -90,10 +90,12 @@ function isOwner(userId) {
 function canManage(i) {
   return isOwner(i.user.id) || Boolean(i.memberPermissions?.has(PermissionFlagsBits.Administrator) || i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
 }
+function roleIdList(value) { return !value ? [] : (Array.isArray(value) ? value.filter(Boolean) : [value]); }
+function memberHasAnyRole(i, roles) { return roleIdList(roles).some(id => i.member?.roles?.cache?.has(id)); }
 function canUseCommand(i, settings) {
   if (canManage(i)) return true;
-  const allowedRoleId = settings.command_roles?.[i.commandName];
-  if (allowedRoleId) return Boolean(i.member?.roles?.cache?.has(allowedRoleId));
+  const allowedRoles = roleIdList(settings.command_roles?.[i.commandName]);
+  if (allowedRoles.length) return memberHasAnyRole(i, allowedRoles);
   const adminOnlyByDefault = ["session-log", "activity-adjust", "leaderboard", "activityreport", "excuse", "settings"];
   return !adminOnlyByDefault.includes(i.commandName);
 }
@@ -118,7 +120,7 @@ function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
     group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
-    admin_role_id: null, command_roles: {}, weekly_minutes: 60, timezone: "America/New_York"
+    admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, timezone: "America/New_York"
   };
   return d.guilds[guildId];
 }
@@ -264,12 +266,12 @@ function sessionLoggerCard(draft) {
   ));
   return card;
 }
-async function handleSessionInteraction(i) {
+async async function handleSessionInteraction(i) {
   if (!i.customId?.startsWith("tyra_session:")) return false;
   if (!i.guildId) return true;
   const s = getSettings(i.guildId);
-  const allowedRole = s.command_roles?.["session-log"];
-  if (!canManage(i) && !(allowedRole && i.member?.roles?.cache?.has(allowedRole))) {
+  const allowedRoles = roleIdList(s.command_roles?.["session-log"]);
+  if (!canManage(i) && !(allowedRoles.length && memberHasAnyRole(i, allowedRoles))) {
     await i.reply({ components: [makeCard("Permission Required", "You no longer have permission to log sessions.")], flags: v2Flags(true) });
     return true;
   }
@@ -363,10 +365,11 @@ function settingsGeneral(guild, s) {
   return card;
 }
 function settingsChannels(guild, s) {
-  const card = panelContainer("CHANNEL SETTINGS", "Choose where Tyra sends activity logs and weekly leaderboards.");
+  const staffRoles = roleIdList(s.admin_role_ids || s.admin_role_id);
+  const card = panelContainer("CHANNEL SETTINGS", "Choose where Tyra sends activity logs and weekly leaderboards. Multiple staff roles can access private logs.");
   addCardText(card, "**Activity logs**\n" + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
     "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured") +
-    "\n\n**Private log access role**\n" + (s.admin_role_id ? "<@&" + s.admin_role_id + ">" : "Not configured"));
+    "\n\n**Private log access roles**\n" + (staffRoles.length ? staffRoles.map(id => "<@&" + id + ">").join(", ") : "Not configured"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Select activity log channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
@@ -374,7 +377,7 @@ function settingsChannels(guild, s) {
     new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_role").setPlaceholder("Choose staff role for private log access").setMinValues(1).setMaxValues(1)
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_roles").setPlaceholder("Choose staff roles for private log access").setMinValues(0).setMaxValues(25)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create private log channel").setStyle(ButtonStyle.Primary),
@@ -398,9 +401,9 @@ function settingsPermissions(guild, s) {
 }
 function settingsRolePicker(command) {
   const label = COMMAND_LABELS.find(x => x[0] === command)?.[1] || command;
-  const card = panelContainer("SET COMMAND ROLE", "Choose the role that can use **" + label + "**. Admins and Manage Server users are always allowed.");
+  const card = panelContainer("SET COMMAND ROLES", "Choose one or more roles that can use **" + label + "**. Members with any selected role are allowed. Admins and Manage Server users are always allowed.");
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new RoleSelectMenuBuilder().setCustomId("tyra_settings:role:" + command).setPlaceholder("Select the allowed role").setMinValues(1).setMaxValues(1)
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:role:" + command).setPlaceholder("Select allowed roles (multiple)").setMinValues(0).setMaxValues(25)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:clear_role:" + command).setLabel("Remove role restriction").setStyle(ButtonStyle.Danger),
@@ -443,7 +446,7 @@ async function handleSettingsInteraction(i) {
   if (action.startsWith("role:") && i.isRoleSelectMenu()) {
     const command = action.slice(5);
     s.command_roles ||= {};
-    s.command_roles[command] = i.values[0];
+    s.command_roles[command] = [...i.values];
     await save();
     return i.update({ components: [settingsPermissions(i.guild, s)] });
   }
@@ -469,8 +472,18 @@ async function handleSettingsInteraction(i) {
     await save();
     return i.update({ components: [settingsChannels(i.guild, s)] });
   }
-  if (action === "admin_role" && i.isRoleSelectMenu()) {
-    s.admin_role_id = i.values[0];
+  if (action === "admin_roles" && i.isRoleSelectMenu()) {
+    s.admin_role_ids = [...i.values];
+    delete s.admin_role_id;
+    const channel = s.log_channel_id ? await i.guild.channels.fetch(s.log_channel_id).catch(() => null) : null;
+    if (channel?.type === ChannelType.GuildText) {
+      await channel.permissionOverwrites.edit(i.guild.id, { ViewChannel: false }).catch(() => {});
+      for (const role of i.guild.roles.cache.values()) {
+        if (role.id === i.guild.id || role.id === client.user.id) continue;
+        if (!s.admin_role_ids.includes(role.id)) await channel.permissionOverwrites.delete(role.id).catch(() => {});
+      }
+      for (const roleId of s.admin_role_ids) await channel.permissionOverwrites.edit(roleId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true }).catch(() => {});
+    }
     await save();
     return i.update({ components: [settingsChannels(i.guild, s)] });
   }
@@ -484,7 +497,7 @@ async function handleSettingsInteraction(i) {
         { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
         { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory] }
       ];
-      if (s.admin_role_id) overwrites.push({ id: s.admin_role_id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
+      for (const roleId of roleIdList(s.admin_role_ids || s.admin_role_id)) overwrites.push({ id: roleId, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
       channel = await i.guild.channels.create({ name: "tyra-logs", type: ChannelType.GuildText, topic: "Private activity logs from Tyra.", permissionOverwrites: overwrites, reason: "Create Tyra private activity log channel" });
     }
     s.log_channel_id = channel.id;
