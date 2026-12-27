@@ -41,7 +41,8 @@ const commands = [
   new SlashCommandBuilder().setName("settings").setDescription("Configure Tyra for this server.")
     .addStringOption(o => o.setName("group_id").setDescription("Roblox group ID"))
     .addStringOption(o => o.setName("place_id").setDescription("The one Roblox game Place ID for this Discord server"))
-    .addChannelOption(o => o.setName("log_channel").setDescription("Activity log channel").addChannelTypes(ChannelType.GuildText))
+    .addChannelOption(o => o.setName("log_channel").setDescription("Choose an existing activity log channel").addChannelTypes(ChannelType.GuildText))
+    .addBooleanOption(o => o.setName("create_log_channel").setDescription("Create a private #tyra-logs channel"))
     .addChannelOption(o => o.setName("leaderboard_channel").setDescription("Leaderboard channel").addChannelTypes(ChannelType.GuildText))
     .addRoleOption(o => o.setName("admin_role").setDescription("Tyra admin role"))
     .addIntegerOption(o => o.setName("weekly_minutes").setDescription("Weekly required minutes").setMinValue(0).setMaxValue(10080)),
@@ -118,6 +119,33 @@ async function handle(i) {
   }
 
   if (name === "settings") {
+    const createLog = i.options.getBoolean("create_log_channel") === true;
+    if (createLog) {
+      if (!i.guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+        return replyEmbed(i, "Missing Bot Permission", "Tyra needs **Manage Channels** permission to create the log channel. Ask a server owner or administrator to grant it to Tyra, then try again.", true);
+      }
+      const existing = i.guild.channels.cache.find(ch => ch.type === ChannelType.GuildText && ch.name === "tyra-logs");
+      if (existing) {
+        s.log_channel_id = existing.id;
+        await save();
+        return replyEmbed(i, "Log Channel Connected", "Using the existing <#" + existing.id + "> channel.", true);
+      }
+      const overwrites = [
+        { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+        { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory] }
+      ];
+      if (s.admin_role_id) overwrites.push({ id: s.admin_role_id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
+      const created = await i.guild.channels.create({
+        name: "tyra-logs",
+        type: ChannelType.GuildText,
+        topic: "Private activity logs from Tyra.",
+        permissionOverwrites: overwrites,
+        reason: "Create Tyra activity log channel"
+      });
+      s.log_channel_id = created.id;
+      await save();
+      return replyEmbed(i, "Log Channel Created", "Created <#" + created.id + "> and saved it as this server's activity log channel. Server administrators can access it; add a staff role in Tyra settings if other staff need access.", true);
+    }
     const updates = [
       ["group_id", i.options.getString("group_id")],
       ["place_id", i.options.getString("place_id")],
@@ -126,7 +154,7 @@ async function handle(i) {
       ["admin_role_id", i.options.getRole("admin_role")?.id],
       ["weekly_minutes", i.options.getInteger("weekly_minutes")]
     ].filter(([, v]) => v !== null && v !== undefined);
-    if (!updates.length) return replyEmbed(i, "Tyra Settings", "Set the Roblox group ID, this server's single game Place ID, log channel, leaderboard channel, admin role, or weekly minutes.", true);
+    if (!updates.length) return replyEmbed(i, "Tyra Settings", "Set the Roblox group ID, this server's single game Place ID, choose an existing log channel, create a private #tyra-logs channel, leaderboard channel, admin role, or weekly minutes.", true);
     for (const [key, value] of updates) s[key] = value;
     await save();
     return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server.", true);
