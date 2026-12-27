@@ -9,12 +9,19 @@ let data;
 let pool;
 
 async function connectDatabase() {
-  // DATABASE_URL is the preferred name. MYSQL_HOST is also accepted as a compatibility alias
-  // because some hosting panels or existing deployments expect that variable name.
-  // Despite the alias, the value must be the full Neon PostgreSQL connection URI.
-  const connectionString = process.env.DATABASE_URL || process.env.MYSQL_HOST;
+  const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
-    throw new Error("Missing environment variable: DATABASE_URL (or MYSQL_HOST as an alias). Set it to the full Neon PostgreSQL connection string.");
+    throw new Error("Missing environment variable: DATABASE_URL. Set it to the full Supabase PostgreSQL connection string.");
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(connectionString);
+  } catch {
+    throw new Error("DATABASE_URL is not a valid PostgreSQL connection URI.");
+  }
+  if (!["postgres:", "postgresql:"].includes(parsedUrl.protocol)) {
+    throw new Error("DATABASE_URL must start with postgres:// or postgresql://.");
   }
 
   pool = new Pool({
@@ -43,7 +50,7 @@ async function connectDatabase() {
       try {
         const legacy = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
         data = { ...emptyData(), ...legacy };
-        console.log("Imported existing local Tyra JSON data into Neon.");
+        console.log("Imported existing local Tyra JSON data into PostgreSQL.");
       } catch (error) {
         console.warn("Could not import legacy JSON data:", error.message);
       }
@@ -58,7 +65,7 @@ async function connectDatabase() {
   data.nextSessionId ||= 1;
 
   await pool.query("SELECT 1");
-  console.log("Neon PostgreSQL connection verified.");
+  console.log("PostgreSQL connection verified.");
   return data;
 }
 
