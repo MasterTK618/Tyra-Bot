@@ -282,12 +282,16 @@ function settingsGeneral(guild, s) {
 function settingsChannels(guild, s) {
   const card = panelContainer("CHANNEL SETTINGS", "Choose where Tyra sends activity logs and weekly leaderboards.");
   addCardText(card, "**Activity logs**\n" + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
-    "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured"));
+    "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured") +
+    "\n\n**Private log access role**\n" + (s.admin_role_id ? "<@&" + s.admin_role_id + ">" : "Not configured"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Select activity log channel").setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Select activity log channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_role").setPlaceholder("Choose staff role for private log access").setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create private log channel").setStyle(ButtonStyle.Primary),
@@ -379,6 +383,11 @@ async function handleSettingsInteraction(i) {
   }
   if (action === "leaderboard_channel" && i.isChannelSelectMenu()) {
     s.leaderboard_channel_id = i.values[0];
+    await save();
+    return i.update({ components: [settingsChannels(i.guild, s)] });
+  }
+  if (action === "admin_role" && i.isRoleSelectMenu()) {
+    s.admin_role_id = i.values[0];
     await save();
     return i.update({ components: [settingsChannels(i.guild, s)] });
   }
