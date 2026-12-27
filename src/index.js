@@ -45,6 +45,13 @@ const commands = [
     .addBooleanOption(o => o.setName("create_log_channel").setDescription("Create a private #tyra-logs channel"))
     .addChannelOption(o => o.setName("leaderboard_channel").setDescription("Leaderboard channel").addChannelTypes(ChannelType.GuildText))
     .addRoleOption(o => o.setName("admin_role").setDescription("Tyra admin role"))
+    .addRoleOption(o => o.setName("session_log_role").setDescription("Role allowed to use /session-log"))
+    .addRoleOption(o => o.setName("activity_adjust_role").setDescription("Role allowed to use /activity-adjust"))
+    .addRoleOption(o => o.setName("profile_role").setDescription("Role allowed to use /profile"))
+    .addRoleOption(o => o.setName("requirements_role").setDescription("Role allowed to use /requirements"))
+    .addRoleOption(o => o.setName("leaderboard_role").setDescription("Role allowed to use /leaderboard"))
+    .addRoleOption(o => o.setName("activityreport_role").setDescription("Role allowed to use /activityreport"))
+    .addRoleOption(o => o.setName("excuse_role").setDescription("Role allowed to use /excuse"))
     .addIntegerOption(o => o.setName("weekly_minutes").setDescription("Weekly required minutes").setMinValue(0).setMaxValue(10080)),
   new SlashCommandBuilder().setName("excuse").setDescription("Excuse a member for a date range.")
     .addUserOption(o => o.setName("user").setDescription("Member to excuse").setRequired(true))
@@ -58,6 +65,13 @@ function isOwner(userId) {
 }
 function canManage(i) {
   return isOwner(i.user.id) || Boolean(i.memberPermissions?.has(PermissionFlagsBits.Administrator) || i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
+function canUseCommand(i, settings) {
+  if (canManage(i)) return true;
+  const allowedRoleId = settings.command_roles?.[i.commandName];
+  if (allowedRoleId) return Boolean(i.member?.roles?.cache?.has(allowedRoleId));
+  const adminOnlyByDefault = ["session-log", "activity-adjust", "leaderboard", "activityreport", "excuse", "settings"];
+  return !adminOnlyByDefault.includes(i.commandName);
 }
 function weekStartEastern() {
   const now = new Date();
@@ -80,7 +94,7 @@ function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
     group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
-    admin_role_id: null, weekly_minutes: 60, timezone: "America/New_York"
+    admin_role_id: null, command_roles: {}, weekly_minutes: 60, timezone: "America/New_York"
   };
   return d.guilds[guildId];
 }
@@ -113,9 +127,12 @@ async function handle(i) {
   if (!i.guildId) return replyEmbed(i, "Server Only", "Use Tyra inside a server.", true);
   const s = getSettings(i.guildId);
   const name = i.commandName;
-  const managementCommands = ["session-log", "activity-adjust", "leaderboard", "activityreport", "settings", "excuse"];
-  if (managementCommands.includes(name) && !canManage(i)) {
-    return replyEmbed(i, "Permission Required", "You need **Administrator** or **Manage Server** permission to use this command.", true);
+  if (!canUseCommand(i, s)) {
+    const configuredRole = s.command_roles?.[name];
+    const detail = configuredRole
+      ? "You need the configured role <@&" + configuredRole + "> or Administrator / Manage Server permission."
+      : "This command is restricted by default. An administrator can assign an allowed role in /settings.";
+    return replyEmbed(i, "Permission Required", detail, true);
   }
 
   if (name === "settings") {
@@ -154,10 +171,20 @@ async function handle(i) {
       ["admin_role_id", i.options.getRole("admin_role")?.id],
       ["weekly_minutes", i.options.getInteger("weekly_minutes")]
     ].filter(([, v]) => v !== null && v !== undefined);
-    if (!updates.length) return replyEmbed(i, "Tyra Settings", "Set the Roblox group ID, this server's single game Place ID, choose an existing log channel, create a private #tyra-logs channel, leaderboard channel, admin role, or weekly minutes.", true);
+    const roleOptions = [
+      ["session-log", "session_log_role"], ["activity-adjust", "activity_adjust_role"],
+      ["profile", "profile_role"], ["requirements", "requirements_role"],
+      ["leaderboard", "leaderboard_role"], ["activityreport", "activityreport_role"],
+      ["excuse", "excuse_role"]
+    ];
+    const roleUpdates = roleOptions.map(([command, option]) => [command, i.options.getRole(option)?.id])
+      .filter(([, roleId]) => roleId);
+    if (!updates.length && !roleUpdates.length) return replyEmbed(i, "Tyra Settings", "Configure this server's Roblox IDs, log channels, admin role, weekly minutes, or command access roles. Set a role option to control who can use that command; leave it unset for its default access.", true);
     for (const [key, value] of updates) s[key] = value;
+    s.command_roles ||= {};
+    for (const [command, roleId] of roleUpdates) s.command_roles[command] = roleId;
     await save();
-    return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server.", true);
+    return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server. Command role restrictions apply only in this server.", true);
   }
 
   if (name === "session-log") {
