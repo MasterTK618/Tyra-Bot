@@ -4,7 +4,7 @@ const { Pool } = require("pg");
 
 const DATA_DIR = path.join(__dirname, "..", "data");
 const DATA_FILE = path.join(DATA_DIR, "tyra-data.json");
-const emptyData = () => ({ guilds: {}, sessions: [], adjustments: [], links: {}, excuses: [], nextSessionId: 1 });
+const emptyData = () => ({ guilds: {}, sessions: [], adjustments: [], links: {}, excuses: [], message_counts: {}, nextSessionId: 1 });
 let data;
 let pool;
 
@@ -68,6 +68,7 @@ async function connectDatabase() {
   data.adjustments ||= [];
   data.links ||= {};
   data.excuses ||= [];
+  data.message_counts ||= {};
   data.nextSessionId ||= 1;
 
   await pool.query("SELECT 1");
