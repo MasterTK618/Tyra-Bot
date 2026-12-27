@@ -14,12 +14,33 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
 }
 const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-const TYRA_COLOR = 0xF4D03F;
+const TYRA_COLOR = 0x2878D0;
+const TYRA_DARK_BLUE = 0x174A7E;
 function makeEmbed(title, description) {
-  return new EmbedBuilder().setColor(TYRA_COLOR).setTitle(title).setDescription(description).setFooter({ text: "Tyra Activity" }).setTimestamp();
+  return new EmbedBuilder()
+    .setColor(TYRA_COLOR)
+    .setTitle(title)
+    .setDescription(description)
+    .setFooter({ text: "TYRA  •  Activity Management" })
+    .setTimestamp();
 }
-function replyEmbed(i, title, description, ephemeral = false) {
-  return i.reply({ embeds: [makeEmbed(title, description)], ephemeral });
+async function getRobloxAvatar(userId) {
+  if (!userId) return null;
+  try {
+    const response = await fetch("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" + encodeURIComponent(userId) + "&size=150x150&format=Png&isCircular=true");
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data.data?.[0]?.imageUrl || null;
+  } catch (error) {
+    console.warn("Could not load Roblox avatar for " + userId + ":", error.message);
+    return null;
+  }
+}
+async function replyEmbed(i, title, description, ephemeral = false, robloxUserId = null) {
+  const embed = makeEmbed(title, description);
+  const avatar = await getRobloxAvatar(robloxUserId);
+  if (avatar) embed.setThumbnail(avatar);
+  return i.reply({ embeds: [embed], ephemeral });
 }
 const commands = [
   new SlashCommandBuilder().setName("session-log").setDescription("Log a shift or training session for a member.")
@@ -195,23 +216,62 @@ async function handle(i) {
     store().sessions.push({id:store().nextSessionId++,guildId:i.guildId,loggedBy:i.user.id,type,minutes:mins,note,createdAt:new Date().toISOString(),attendees:[{userId:user.id,minutes:mins,sessions:1}]});
     await save();
     const channel=s.log_channel_id?await client.channels.fetch(s.log_channel_id).catch(()=>null):null;
-    if(channel?.isTextBased())await channel.send({ embeds: [makeEmbed((type==="training"?"Training":"Shift")+" Logged", "**Member:** <@"+user.id+">\n**Sessions added:** 1\n**Minutes:** "+mins+(note?"\n**Note:** "+note:""))] });
-    return replyEmbed(i, "Session Logged", "Logged a "+type+" for <@"+user.id+">.\n**Sessions added:** 1\n**Minutes added:** "+mins, true);
+    const sessionEmbed = makeEmbed(type === "training" ? "Training Session Logged" : "Shift Session Logged",
+      "Activity has been added to the member's record.");
+    sessionEmbed.addFields(
+      { name: "Member", value: "<@" + user.id + ">", inline: true },
+      { name: "Sessions Added", value: "1", inline: true },
+      { name: "Minutes Added", value: String(mins), inline: true }
+    );
+    if (note) sessionEmbed.addFields({ name: "Note", value: note.slice(0, 1024) });
+    const linked = store().links[i.guildId + ":" + user.id];
+    const avatar = await getRobloxAvatar(linked?.roblox_user_id);
+    if (avatar) sessionEmbed.setThumbnail(avatar);
+    if (channel?.isTextBased()) await channel.send({ embeds: [sessionEmbed] });
+    return replyEmbed(i, "Session Logged", "The member's activity record has been updated.", true, linked?.roblox_user_id);
   }
   if (name === "activity-adjust") {
     const user=i.options.getUser("user"),action=i.options.getString("action"),metric=i.options.getString("type"),amount=i.options.getInteger("amount"),reason=i.options.getString("reason");
     store().adjustments ||= [];store().adjustments.push({guildId:i.guildId,userId:user.id,action,metric,amount,reason,createdBy:i.user.id,createdAt:new Date().toISOString()});await save();
     const life=statsFor(i.guildId,user.id),week=statsFor(i.guildId,user.id,weekStartEastern().getTime());
-    return replyEmbed(i, "Activity Updated", "Updated <@"+user.id+">'s "+metric+" with **"+action+" "+amount+"**.\n**Lifetime:** "+life[metric]+" "+metric+".\n**This week:** "+week[metric]+" "+metric+"."+(reason?"\n**Reason:** "+reason:""), true);
+    const linked = store().links[i.guildId + ":" + user.id];
+    const adjustmentEmbed = makeEmbed("Activity Adjusted", "A manual activity adjustment was saved.");
+    adjustmentEmbed.addFields(
+      { name: "Member", value: "<@" + user.id + ">", inline: true },
+      { name: "Change", value: "**" + action.toUpperCase() + "** " + amount + " " + metric, inline: true },
+      { name: "Lifetime Total", value: String(life[metric]) + " " + metric, inline: true },
+      { name: "This Week", value: String(week[metric]) + " " + metric, inline: true }
+    );
+    if (reason) adjustmentEmbed.addFields({ name: "Reason", value: reason.slice(0, 1024) });
+    const avatar = await getRobloxAvatar(linked?.roblox_user_id);
+    if (avatar) adjustmentEmbed.setThumbnail(avatar);
+    return i.reply({ embeds: [adjustmentEmbed], ephemeral: true });
   }
 
   if (name === "profile" || name === "requirements") {
     const user=name==="profile"?(i.options.getUser("user")||i.user):i.user,week=statsFor(i.guildId,user.id,weekStartEastern().getTime()),life=statsFor(i.guildId,user.id);
     const link=store().links[i.guildId+":"+user.id],rank=link?.rank_name||link?.rank||"Not synced";
-    let out="**Activity Profile**\n**Member:** <@"+user.id+">\n**Roblox:** "+(link?.roblox_username||"Not linked")+"\n**Rank:** "+rank+"\n**This week:** "+week.sessions+" sessions | "+week.minutes+" minutes\n**Lifetime:** "+life.sessions+" sessions | "+life.minutes+" minutes\n**Weekly requirement:** "+Number(s.weekly_minutes??60)+" minutes — "+(week.minutes>=Number(s.weekly_minutes??60)?"🟢 Complete":"🔴 In progress");
-    if(link?.roblox_user_id)out+="\n**Roblox profile:** https://www.roblox.com/users/"+link.roblox_user_id+"/profile";
-    if(name==="profile"){const hist=(store().sessions||[]).filter(z=>z.guildId===i.guildId&&(z.attendees||[]).some(v=>v.userId===user.id)).sort((p,q)=>new Date(q.createdAt)-new Date(p.createdAt)).slice(0,10);out+="\n\n**Recent sessions**\n"+(hist.length?hist.map(z=>{const v=z.attendees.find(k=>k.userId===user.id);return "• "+(z.type||"Session")+" — "+Number(v?.minutes||0)+" min — "+new Date(z.createdAt).toLocaleDateString();}).join("\n"):"No sessions recorded yet.");}
-    return replyEmbed(i, name==="profile"?"Activity Profile":"Weekly Requirements", out, name==="requirements");
+    const embed = makeEmbed(name === "profile" ? "Activity Profile" : "Weekly Requirements",
+      name === "profile" ? "A snapshot of this member's activity." : "Your progress toward this server's weekly target.");
+    embed.addFields(
+      { name: "Discord Member", value: "<@" + user.id + ">", inline: true },
+      { name: "Roblox Account", value: link?.roblox_username ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)" : "Not linked", inline: true },
+      { name: "Group Rank", value: String(rank), inline: true },
+      { name: "This Week", value: "**" + week.sessions + "** sessions\n**" + week.minutes + "** minutes", inline: true },
+      { name: "Lifetime", value: "**" + life.sessions + "** sessions\n**" + life.minutes + "** minutes", inline: true },
+      { name: "Weekly Goal", value: "**" + week.minutes + " / " + Number(s.weekly_minutes ?? 60) + " min**\n" + (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Requirement complete" : "🔵 In progress"), inline: true }
+    );
+    if (name === "profile") {
+      const hist = (store().sessions || []).filter(z => z.guildId === i.guildId && (z.attendees || []).some(v => v.userId === user.id))
+        .sort((p, q) => new Date(q.createdAt) - new Date(p.createdAt)).slice(0, 5);
+      embed.addFields({ name: "Recent Sessions", value: hist.length
+        ? hist.map(z => { const v = z.attendees.find(k => k.userId === user.id); return "• **" + (z.type || "Session") + "** — " + Number(v?.minutes || 0) + " min · " + new Date(z.createdAt).toLocaleDateString(); }).join("\n")
+        : "No sessions recorded yet." });
+    }
+    const avatar = await getRobloxAvatar(link?.roblox_user_id);
+    if (avatar) embed.setThumbnail(avatar);
+    if (link?.roblox_user_id) embed.setURL("https://www.roblox.com/users/" + link.roblox_user_id + "/profile");
+    return i.reply({ embeds: [embed], ephemeral: name === "requirements" });
   }
 
   if (name === "leaderboard" || name === "activityreport") {
