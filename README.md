@@ -1,22 +1,24 @@
 # Tyra
 
-Discord activity tracking bot. Each Discord server has its own settings and records, stored locally in `data/tyra-data.json`. No external SQL database is required.
+Discord activity tracking bot. Persistent data is stored in Neon PostgreSQL. Each Discord server's settings and activity are isolated by Discord guild ID.
 
 ## Environment variables
 
-Required:
+Required in your hosting panel:
 - `DISCORD_TOKEN` — Discord bot token
 - `CLIENT_ID` — Discord application ID
+- `DATABASE_URL` — Neon PostgreSQL connection string (use the connection string from the Neon dashboard; keep it secret)
 
-No MySQL variables are used.
+Neon connection strings should use TLS. Do not commit `.env`, `.env.local`, or credentials to GitHub.
 
 ## Run
 
 - Node.js 20+
 - Install: `npm install`
+- Validate: `npm run build`
 - Start: `npm start`
 
-The bot creates `data/tyra-data.json` automatically. Keep the `data` directory on persistent storage and back it up. If your host wipes files during redeploys or restarts, activity records and settings can be lost. Do not commit real bot tokens or private credentials to GitHub.
+On startup, Tyra creates its `tyra_state` table automatically and verifies the database connection. If a previous `data/tyra-data.json` file exists and the Neon table is empty, Tyra imports that file once.
 
 ## Commands
 
