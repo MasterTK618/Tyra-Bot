@@ -387,7 +387,10 @@ function settingsChannels(guild, s) {
 }
 function settingsPermissions(guild, s) {
   const card = panelContainer("COMMAND PERMISSIONS", "Choose a command, then choose the server role allowed to use it. Administrators and users with Manage Server always retain access.");
-  const lines = COMMAND_LABELS.map(([cmd,label]) => "**" + label + "**  " + (s.command_roles?.[cmd] ? "<@&" + s.command_roles[cmd] + ">" : "Default access")).join("\n");
+  const lines = COMMAND_LABELS.map(([cmd,label]) => {
+    const roles = roleIdList(s.command_roles?.[cmd]);
+    return "**" + label + "**  " + (roles.length ? roles.map(id => "<@&" + id + ">").join(", ") : "Default access");
+  }).join("\n");
   addCardText(card, lines);
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId("tyra_settings:permission_command").setPlaceholder("Choose a command to configure")
@@ -473,14 +476,14 @@ async function handleSettingsInteraction(i) {
     return i.update({ components: [settingsChannels(i.guild, s)] });
   }
   if (action === "admin_roles" && i.isRoleSelectMenu()) {
+    const previousRoles = roleIdList(s.admin_role_ids || s.admin_role_id);
     s.admin_role_ids = [...i.values];
     delete s.admin_role_id;
     const channel = s.log_channel_id ? await i.guild.channels.fetch(s.log_channel_id).catch(() => null) : null;
     if (channel?.type === ChannelType.GuildText) {
       await channel.permissionOverwrites.edit(i.guild.id, { ViewChannel: false }).catch(() => {});
-      for (const role of i.guild.roles.cache.values()) {
-        if (role.id === i.guild.id || role.id === client.user.id) continue;
-        if (!s.admin_role_ids.includes(role.id)) await channel.permissionOverwrites.delete(role.id).catch(() => {});
+      for (const roleId of previousRoles) {
+        if (!s.admin_role_ids.includes(roleId)) await channel.permissionOverwrites.delete(roleId).catch(() => {});
       }
       for (const roleId of s.admin_role_ids) await channel.permissionOverwrites.edit(roleId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true }).catch(() => {});
     }
