@@ -1,38 +1,31 @@
-# Tyra — Roblox Activity Bot
+# Tyra
 
-Multi-server Discord activity bot. Settings and activity records are scoped to each Discord server ID. There is no base guild.
+Discord activity tracking bot. Each Discord server has its own settings and records, stored locally in `data/tyra-data.json`. No external SQL database is required.
 
-## Hosting
+## Environment variables
 
-Use Node.js 20 or newer. Install command: `npm install`. Start command: `npm start`.
-
-Set these environment variables in your host dashboard (never commit secrets):
+Required:
 - `DISCORD_TOKEN` — Discord bot token
 - `CLIENT_ID` — Discord application ID
-- `MYSQL_HOST` — MySQL host
-- `MYSQL_PORT` — optional, defaults to 3306
-- `MYSQL_USER` — MySQL username
-- `MYSQL_PASSWORD` — MySQL password
-- `MYSQL_DATABASE` — database name
 
-Tyra creates its tables on first startup.
+No MySQL variables are used.
 
-## Discord setup
+## Run
 
-Create an application and Bot user in the Discord Developer Portal. Invite with `bot` and `applications.commands` scopes. Grant View Channels, Send Messages, and Embed Links.
+- Node.js 20+
+- Install: `npm install`
+- Start: `npm start`
+
+The bot creates `data/tyra-data.json` automatically. Keep the `data` directory on persistent storage and back it up. If your host wipes files during redeploys or restarts, activity records and settings can be lost. Do not commit real bot tokens or private credentials to GitHub.
 
 ## Commands
 
-- `/session-log` — credit minutes to multiple mentioned attendees.
-- `/profile` — view weekly activity and linked Roblox details.
-- `/requirements` — check weekly minutes.
-- `/leaderboard` — top 10 (Manage Server).
-- `/activityreport` — requirement progress (Manage Server).
-- `/settings` — configure group ID, log channel, leaderboard channel, admin role, and weekly minutes (Manage Server).
-- `/excuse` — excuse a member for a date range (Manage Server).
+- `/session-log` — log minutes for attendees
+- `/profile` — view a member's activity profile
+- `/requirements` — view your weekly progress
+- `/leaderboard` — view this week's leaderboard
+- `/activityreport` — view weekly progress
+- `/settings` — configure this Discord server
+- `/excuse` — excuse a member for a date range
 
-Weekly leaderboard posts are scheduled for Monday at midnight in `America/New_York`.
-
-## Still to add
-
-This starter logs activity through `/session-log`. Automatic Roblox in-game playtime collection and Bloxlink account synchronization are not connected yet. The profile command is prepared to read server-scoped records from `roblox_links`.
+Weekly activity is calculated from Monday midnight in America/New_York. The leaderboard is scheduled to post every Monday at midnight Eastern.
