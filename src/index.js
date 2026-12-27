@@ -5,7 +5,7 @@ const {
   ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder,
   SeparatorBuilder, SeparatorSpacingSize, ActionRowBuilder, ButtonBuilder,
   ButtonStyle, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder,
-  ModalBuilder, TextInputBuilder, TextInputStyle
+  UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle
 } = require("discord.js");
 const cron = require("node-cron");
 const { connectDatabase, store, save, closeDatabase } = require("./database");
@@ -63,11 +63,8 @@ async function replyCard(i, title, description, ephemeral = false, robloxUserId 
   return i.reply({ components: [card], flags: v2Flags(ephemeral), allowedMentions: { parse: [] } });
 }
 const commands = [
-  new SlashCommandBuilder().setName("session-log").setDescription("Log a shift or training session for a member.")
-    .addStringOption(o => o.setName("type").setDescription("Session type").setRequired(true).addChoices({name:"Shift",value:"shift"},{name:"Training",value:"training"}))
-    .addUserOption(o => o.setName("user").setDescription("Member who completed the session").setRequired(true))
-    .addIntegerOption(o => o.setName("minutes").setDescription("Minutes to credit (optional)").setMinValue(0).setMaxValue(1440))
-    .addStringOption(o => o.setName("note").setDescription("Optional note").setMaxLength(500)),
+  new SlashCommandBuilder().setName("session-log").setDescription("Open the interactive shift or training session logger.")
+    .addStringOption(o => o.setName("type").setDescription("Session type").setRequired(true).addChoices({name:"Shift",value:"shift"},{name:"Training",value:"training"})),
   new SlashCommandBuilder().setName("activity-adjust").setDescription("Add, subtract, or set a member's activity.")
     .addUserOption(o => o.setName("user").setDescription("Member to adjust").setRequired(true))
     .addStringOption(o => o.setName("action").setDescription("Adjustment action").setRequired(true).addChoices({name:"Add",value:"add"},{name:"Subtract",value:"subtract"},{name:"Set",value:"set"}))
@@ -168,20 +165,11 @@ async function handle(i) {
   }
 
   if (name === "session-log") {
-    const user=i.options.getUser("user"),type=i.options.getString("type"),mins=i.options.getInteger("minutes")??0,note=i.options.getString("note");
-    store().sessions.push({id:store().nextSessionId++,guildId:i.guildId,loggedBy:i.user.id,type,minutes:mins,note,createdAt:new Date().toISOString(),attendees:[{userId:user.id,minutes:mins,sessions:1}]});
-    await save();
-    const channel=s.log_channel_id?await client.channels.fetch(s.log_channel_id).catch(()=>null):null;
-    const sessionCard = makeCard(type === "training" ? "Training Session Logged" : "Shift Session Logged",
-      "Activity has been added to the member's record.");
-    addCardText(sessionCard, "**Member**  <@" + user.id + ">\n**Sessions added**  1\n**Minutes added**  " + mins + (note ? "\n**Note**  " + note.slice(0, 800) : ""));
-    const linked = store().links[i.guildId + ":" + user.id];
-    const avatar = await getRobloxAvatar(linked?.roblox_user_id);
-    if (avatar) sessionCard.addSectionComponents(new SectionBuilder()
-      .addTextDisplayComponents(new TextDisplayBuilder().setContent("**Roblox avatar**"))
-      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
-    if (channel?.isTextBased()) await channel.send({ components: [sessionCard], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
-    return replyCard(i, "Session Logged", "The member's activity record has been updated.", true, linked?.roblox_user_id);
+    const type = i.options.getString("type");
+    const key = i.guildId + ":" + i.user.id;
+    sessionDrafts.set(key, { guildId: i.guildId, createdBy: i.user.id, type, selectedRole: type === "training" ? "host" : "host",
+      selections: { host: [], cohost: [], trainers: [], assistants: [], supervisors: [], rankers: [], attendees: [] } });
+    return i.reply({ components: [sessionLoggerCard(sessionDrafts.get(key))], flags: v2Flags(true) });
   }
   if (name === "activity-adjust") {
     const user=i.options.getUser("user"),action=i.options.getString("action"),metric=i.options.getString("type"),amount=i.options.getInteger("amount"),reason=i.options.getString("reason");
@@ -247,6 +235,98 @@ async function handle(i) {
     return replyCard(i, "Member Excused", "Excused <@" + user.id + "> from **" + start + "** through **" + end + "**.", true);
   }
 }
+const sessionDrafts = new Map();
+const TRAINING_ROLES = [
+  ["host", "Host", 1], ["cohost", "Co-Host", 1], ["trainers", "Trainers", 3],
+  ["assistants", "Assistants", 6], ["supervisors", "Supervisors", null], ["rankers", "Rankers", null]
+];
+const SHIFT_ROLES = [["host", "Host", 1], ["cohost", "Co-Host", 1], ["attendees", "Attendees", null]];
+function sessionRoles(type) { return type === "training" ? TRAINING_ROLES : SHIFT_ROLES; }
+function sessionLoggerCard(draft) {
+  const roles = sessionRoles(draft.type);
+  const card = makeCard(draft.type === "training" ? "TRAINING SESSION LOGGER" : "SHIFT SESSION LOGGER",
+    "Choose a position, then select the members who participated. **Every selected member receives exactly 1 session credit.** All credits count toward the same session total.");
+  addCardText(card, roles.map(([key,label,limit]) => "**" + label + "**  " + draft.selections[key].length + (limit ? " / " + limit : " selected")).join("\n"));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId("tyra_session:position").setPlaceholder("Choose a position to fill")
+      .addOptions(roles.map(([value,label,limit]) => ({ label: label + (limit ? " (" + limit + ")" : ""), value })))
+  ));
+  const selectedRole = draft.selectedRole || roles[0][0];
+  const role = roles.find(x => x[0] === selectedRole) || roles[0];
+  const remaining = role[2] ? Math.max(1, role[2] - draft.selections[selectedRole].length) : 25;
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new UserSelectMenuBuilder().setCustomId("tyra_session:members").setPlaceholder("Select " + role[1].toLowerCase())
+      .setMinValues(1).setMaxValues(Math.min(25, remaining))
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_session:submit").setLabel("Log session").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("tyra_session:cancel").setLabel("Cancel").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+async function handleSessionInteraction(i) {
+  if (!i.customId?.startsWith("tyra_session:")) return false;
+  if (!i.guildId) return true;
+  const s = getSettings(i.guildId);
+  const allowedRole = s.command_roles?.["session-log"];
+  if (!canManage(i) && !(allowedRole && i.member?.roles?.cache?.has(allowedRole))) {
+    await i.reply({ components: [makeCard("Permission Required", "You no longer have permission to log sessions.")], flags: v2Flags(true) });
+    return true;
+  }
+  const key = i.guildId + ":" + i.user.id;
+  const draft = sessionDrafts.get(key);
+  if (!draft) {
+    await i.reply({ components: [makeCard("Session Expired", "Run /session-log again to start a new session record.")], flags: v2Flags(true) });
+    return true;
+  }
+  const action = i.customId.slice("tyra_session:".length);
+  if (action === "position" && i.isStringSelectMenu()) {
+    draft.selectedRole = i.values[0];
+    await i.update({ components: [sessionLoggerCard(draft)] });
+    return true;
+  }
+  if (action === "members" && i.isUserSelectMenu()) {
+    const roles = sessionRoles(draft.type);
+    const role = roles.find(x => x[0] === (draft.selectedRole || roles[0][0]));
+    if (!role) return true;
+    const existing = draft.selections[role[0]];
+    const assignedElsewhere = new Set(Object.entries(draft.selections).filter(([k]) => k !== role[0]).flatMap(([,ids]) => ids));
+    const uniqueNew = i.users.map(u => u.id).filter(id => !assignedElsewhere.has(id) && !existing.includes(id));
+    const capacity = role[2] ? Math.max(0, role[2] - existing.length) : 25;
+    draft.selections[role[0]] = existing.concat(uniqueNew.slice(0, capacity));
+    await i.update({ components: [sessionLoggerCard(draft)] });
+    return true;
+  }
+  if (action === "cancel") {
+    sessionDrafts.delete(key);
+    await i.update({ components: [makeCard("Session Cancelled", "No session credits were added.")] });
+    return true;
+  }
+  if (action === "submit") {
+    const attendees = sessionRoles(draft.type).flatMap(([role]) => draft.selections[role].map(userId => ({ userId, role, minutes: 0, sessions: 1 })));
+    if (!attendees.length) {
+      await i.reply({ components: [makeCard("No Members Selected", "Select at least one participant before logging this session.")], flags: v2Flags(true) });
+      return true;
+    }
+    const session = { id: store().nextSessionId++, guildId: i.guildId, loggedBy: i.user.id, type: draft.type, minutes: 0, createdAt: new Date().toISOString(), attendees };
+    store().sessions.push(session);
+    await save();
+    sessionDrafts.delete(key);
+    const card = makeCard(draft.type === "training" ? "TRAINING SESSION RECORDED" : "SHIFT SESSION RECORDED",
+      attendees.length + " participants received **1 session credit each**.");
+    for (const [role,label] of sessionRoles(draft.type)) {
+      const ids = draft.selections[role];
+      if (ids.length) addCardText(card, "**" + label.toUpperCase() + "**\n" + ids.map(id => "<@" + id + ">").join(" · "));
+    }
+    addCardText(card, "-# Logged by <@" + i.user.id + "> · " + new Date(session.createdAt).toLocaleString());
+    const channel = s.log_channel_id ? await client.channels.fetch(s.log_channel_id).catch(() => null) : null;
+    if (channel?.isTextBased()) await channel.send({ components: [card], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+    await i.update({ components: [makeCard("Session Logged", attendees.length + " members each received **1 session credit**. All credits were added to the shared session total.")] });
+    return true;
+  }
+  return true;
+}
+
 const COMMAND_LABELS = [
   ["session-log", "Session logging"], ["activity-adjust", "Activity adjustments"],
   ["profile", "Activity profiles"], ["requirements", "Weekly requirements"],
@@ -434,6 +514,9 @@ client.once(Events.ClientReady, ready => {
 client.on(Events.InteractionCreate, async i => {
   try {
     if (i.isChatInputCommand()) return await handle(i);
+    if (i.isButton() || i.isStringSelectMenu() || i.isUserSelectMenu()) {
+      if (await handleSessionInteraction(i)) return;
+    }
     if (i.isButton() || i.isStringSelectMenu() || i.isRoleSelectMenu() || i.isChannelSelectMenu() || i.isModalSubmit()) {
       return await handleSettingsInteraction(i);
     }
