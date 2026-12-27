@@ -9,9 +9,12 @@ let data;
 let pool;
 
 async function connectDatabase() {
-  const connectionString = process.env.DATABASE_URL;
+  // DATABASE_URL is the preferred name. MYSQL_HOST is also accepted as a compatibility alias
+  // because some hosting panels or existing deployments expect that variable name.
+  // Despite the alias, the value must be the full Neon PostgreSQL connection URI.
+  const connectionString = process.env.DATABASE_URL || process.env.MYSQL_HOST;
   if (!connectionString) {
-    throw new Error("Missing environment variable: DATABASE_URL (copy the pooled or direct Neon connection string into your host environment).");
+    throw new Error("Missing environment variable: DATABASE_URL (or MYSQL_HOST as an alias). Set it to the full Neon PostgreSQL connection string.");
   }
 
   pool = new Pool({
