@@ -1,7 +1,11 @@
 require("dotenv").config();
 const {
   Client, GatewayIntentBits, REST, Routes, Events, ActivityType,
-  SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder
+  SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
+  ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder,
+  SeparatorBuilder, SeparatorSpacingSize, ActionRowBuilder, ButtonBuilder,
+  ButtonStyle, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder,
+  ModalBuilder, TextInputBuilder, TextInputStyle
 } = require("discord.js");
 const cron = require("node-cron");
 const { connectDatabase, store, save, closeDatabase } = require("./database");
@@ -16,13 +20,20 @@ const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 const TYRA_COLOR = 0x2878D0;
 const TYRA_DARK_BLUE = 0x174A7E;
-function makeEmbed(title, description) {
-  return new EmbedBuilder()
-    .setColor(TYRA_COLOR)
-    .setTitle(title)
-    .setDescription(description)
-    .setFooter({ text: "TYRA  •  Activity Management" })
-    .setTimestamp();
+function makeCard(title, description, accent = TYRA_COLOR) {
+  const card = new ContainerBuilder().setAccentColor(accent);
+  card.addTextDisplayComponents(new TextDisplayBuilder().setContent("# " + title));
+  if (description) card.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
+  card.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
+  card.addTextDisplayComponents(new TextDisplayBuilder().setContent("-# TYRA  •  Activity Management"));
+  return card;
+}
+function addCardText(card, content) {
+  card.addTextDisplayComponents(new TextDisplayBuilder().setContent(content));
+  return card;
+}
+function v2Flags(ephemeral = false) {
+  return MessageFlags.IsComponentsV2 | (ephemeral ? MessageFlags.Ephemeral : 0);
 }
 async function getRobloxAvatar(userId) {
   if (!userId) return null;
@@ -36,11 +47,17 @@ async function getRobloxAvatar(userId) {
     return null;
   }
 }
-async function replyEmbed(i, title, description, ephemeral = false, robloxUserId = null) {
-  const embed = makeEmbed(title, description);
+async function replyCard(i, title, description, ephemeral = false, robloxUserId = null) {
+  const card = makeCard(title, description);
   const avatar = await getRobloxAvatar(robloxUserId);
-  if (avatar) embed.setThumbnail(avatar);
-  return i.reply({ embeds: [embed], ephemeral });
+  if (avatar) {
+    const section = new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(description || ""))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar"));
+    const components = [makeCard(title, ""), section];
+    return i.reply({ components, flags: v2Flags(ephemeral), allowedMentions: { parse: [] } });
+  }
+  return i.reply({ components: [card], flags: v2Flags(ephemeral), allowedMentions: { parse: [] } });
 }
 const commands = [
   new SlashCommandBuilder().setName("session-log").setDescription("Log a shift or training session for a member.")
@@ -59,22 +76,7 @@ const commands = [
   new SlashCommandBuilder().setName("requirements").setDescription("Check your weekly activity requirement."),
   new SlashCommandBuilder().setName("leaderboard").setDescription("View this week's leaderboard."),
   new SlashCommandBuilder().setName("activityreport").setDescription("Show weekly requirement progress."),
-  new SlashCommandBuilder().setName("settings").setDescription("Configure Tyra for this server.")
-    .addStringOption(o => o.setName("group_id").setDescription("Roblox group ID"))
-    .addStringOption(o => o.setName("place_id").setDescription("The one Roblox game Place ID for this Discord server"))
-    .addChannelOption(o => o.setName("log_channel").setDescription("Choose an existing activity log channel").addChannelTypes(ChannelType.GuildText))
-    .addBooleanOption(o => o.setName("create_log_channel").setDescription("Create a private #tyra-logs channel"))
-    .addChannelOption(o => o.setName("leaderboard_channel").setDescription("Leaderboard channel").addChannelTypes(ChannelType.GuildText))
-    .addRoleOption(o => o.setName("admin_role").setDescription("Tyra admin role"))
-    .addRoleOption(o => o.setName("session_log_role").setDescription("Role allowed to use /session-log"))
-    .addRoleOption(o => o.setName("activity_adjust_role").setDescription("Role allowed to use /activity-adjust"))
-    .addRoleOption(o => o.setName("profile_role").setDescription("Role allowed to use /profile"))
-    .addRoleOption(o => o.setName("requirements_role").setDescription("Role allowed to use /requirements"))
-    .addRoleOption(o => o.setName("leaderboard_role").setDescription("Role allowed to use /leaderboard"))
-    .addRoleOption(o => o.setName("activityreport_role").setDescription("Role allowed to use /activityreport"))
-    .addRoleOption(o => o.setName("excuse_role").setDescription("Role allowed to use /excuse"))
-    .addBooleanOption(o => o.setName("clear_command_roles").setDescription("Remove all configured command role restrictions"))
-    .addIntegerOption(o => o.setName("weekly_minutes").setDescription("Weekly required minutes").setMinValue(0).setMaxValue(10080)),
+  new SlashCommandBuilder().setName("settings").setDescription("Open Tyra's server settings panel."),
   new SlashCommandBuilder().setName("excuse").setDescription("Excuse a member for a date range.")
     .addUserOption(o => o.setName("user").setDescription("Member to excuse").setRequired(true))
     .addStringOption(o => o.setName("start_date").setDescription("Start date YYYY-MM-DD").setRequired(true))
@@ -146,7 +148,7 @@ function weeklyRows(guildId){
 function minutesFor(guildId,userId){return statsFor(guildId,userId,weekStartEastern().getTime()).minutes;}
 
 async function handle(i) {
-  if (!i.guildId) return replyEmbed(i, "Server Only", "Use Tyra inside a server.", true);
+  if (!i.guildId) return replyCard(i, "Server Only", "Use Tyra inside a server.", true);
   const s = getSettings(i.guildId);
   const name = i.commandName;
   if (!canUseCommand(i, s)) {
@@ -154,61 +156,12 @@ async function handle(i) {
     const detail = configuredRole
       ? "You need the configured role <@&" + configuredRole + "> or Administrator / Manage Server permission."
       : "This command is restricted by default. An administrator can assign an allowed role in /settings.";
-    return replyEmbed(i, "Permission Required", detail, true);
+    return replyCard(i, "Permission Required", detail, true);
   }
 
   if (name === "settings") {
-    const createLog = i.options.getBoolean("create_log_channel") === true;
-    if (createLog) {
-      if (!i.guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
-        return replyEmbed(i, "Missing Bot Permission", "Tyra needs **Manage Channels** permission to create the log channel. Ask a server owner or administrator to grant it to Tyra, then try again.", true);
-      }
-      const existing = i.guild.channels.cache.find(ch => ch.type === ChannelType.GuildText && ch.name === "tyra-logs");
-      if (existing) {
-        s.log_channel_id = existing.id;
-        await save();
-        return replyEmbed(i, "Log Channel Connected", "Using the existing <#" + existing.id + "> channel.", true);
-      }
-      const overwrites = [
-        { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
-        { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory] }
-      ];
-      if (s.admin_role_id) overwrites.push({ id: s.admin_role_id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
-      const created = await i.guild.channels.create({
-        name: "tyra-logs",
-        type: ChannelType.GuildText,
-        topic: "Private activity logs from Tyra.",
-        permissionOverwrites: overwrites,
-        reason: "Create Tyra activity log channel"
-      });
-      s.log_channel_id = created.id;
-      await save();
-      return replyEmbed(i, "Log Channel Created", "Created <#" + created.id + "> and saved it as this server's activity log channel. Server administrators can access it; add a staff role in Tyra settings if other staff need access.", true);
-    }
-    const updates = [
-      ["group_id", i.options.getString("group_id")],
-      ["place_id", i.options.getString("place_id")],
-      ["log_channel_id", i.options.getChannel("log_channel")?.id],
-      ["leaderboard_channel_id", i.options.getChannel("leaderboard_channel")?.id],
-      ["admin_role_id", i.options.getRole("admin_role")?.id],
-      ["weekly_minutes", i.options.getInteger("weekly_minutes")]
-    ].filter(([, v]) => v !== null && v !== undefined);
-    const roleOptions = [
-      ["session-log", "session_log_role"], ["activity-adjust", "activity_adjust_role"],
-      ["profile", "profile_role"], ["requirements", "requirements_role"],
-      ["leaderboard", "leaderboard_role"], ["activityreport", "activityreport_role"],
-      ["excuse", "excuse_role"]
-    ];
-    const roleUpdates = roleOptions.map(([command, option]) => [command, i.options.getRole(option)?.id])
-      .filter(([, roleId]) => roleId);
-    const clearCommandRoles = i.options.getBoolean("clear_command_roles") === true;
-    if (!updates.length && !roleUpdates.length && !clearCommandRoles) return replyEmbed(i, "Tyra Settings", "Configure this server's Roblox IDs, log channels, admin role, weekly minutes, or command access roles. Set a role option to control who can use that command; leave it unset for its default access.", true);
-    for (const [key, value] of updates) s[key] = value;
-    s.command_roles ||= {};
-    if (clearCommandRoles) s.command_roles = {};
-    for (const [command, roleId] of roleUpdates) s.command_roles[command] = roleId;
-    await save();
-    return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server. Command role restrictions apply only in this server.", true);
+    if (!canManage(i)) return replyCard(i, "Access Restricted", "You need **Administrator** or **Manage Server** permission to open server settings.", true);
+    return i.reply({ components: [settingsDashboard(i.guild, s)], flags: v2Flags(true) });
   }
 
   if (name === "session-log") {
@@ -216,90 +169,249 @@ async function handle(i) {
     store().sessions.push({id:store().nextSessionId++,guildId:i.guildId,loggedBy:i.user.id,type,minutes:mins,note,createdAt:new Date().toISOString(),attendees:[{userId:user.id,minutes:mins,sessions:1}]});
     await save();
     const channel=s.log_channel_id?await client.channels.fetch(s.log_channel_id).catch(()=>null):null;
-    const sessionEmbed = makeEmbed(type === "training" ? "Training Session Logged" : "Shift Session Logged",
+    const sessionCard = makeCard(type === "training" ? "Training Session Logged" : "Shift Session Logged",
       "Activity has been added to the member's record.");
-    sessionEmbed.addFields(
-      { name: "Member", value: "<@" + user.id + ">", inline: true },
-      { name: "Sessions Added", value: "1", inline: true },
-      { name: "Minutes Added", value: String(mins), inline: true }
-    );
-    if (note) sessionEmbed.addFields({ name: "Note", value: note.slice(0, 1024) });
+    addCardText(sessionCard, "**Member**  <@" + user.id + ">\n**Sessions added**  1\n**Minutes added**  " + mins + (note ? "\n**Note**  " + note.slice(0, 800) : ""));
     const linked = store().links[i.guildId + ":" + user.id];
     const avatar = await getRobloxAvatar(linked?.roblox_user_id);
-    if (avatar) sessionEmbed.setThumbnail(avatar);
-    if (channel?.isTextBased()) await channel.send({ embeds: [sessionEmbed] });
-    return replyEmbed(i, "Session Logged", "The member's activity record has been updated.", true, linked?.roblox_user_id);
+    if (avatar) sessionCard.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent("**Roblox avatar**"))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
+    if (channel?.isTextBased()) await channel.send({ components: [sessionCard], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+    return replyCard(i, "Session Logged", "The member's activity record has been updated.", true, linked?.roblox_user_id);
   }
   if (name === "activity-adjust") {
     const user=i.options.getUser("user"),action=i.options.getString("action"),metric=i.options.getString("type"),amount=i.options.getInteger("amount"),reason=i.options.getString("reason");
     store().adjustments ||= [];store().adjustments.push({guildId:i.guildId,userId:user.id,action,metric,amount,reason,createdBy:i.user.id,createdAt:new Date().toISOString()});await save();
     const life=statsFor(i.guildId,user.id),week=statsFor(i.guildId,user.id,weekStartEastern().getTime());
     const linked = store().links[i.guildId + ":" + user.id];
-    const adjustmentEmbed = makeEmbed("Activity Adjusted", "A manual activity adjustment was saved.");
-    adjustmentEmbed.addFields(
-      { name: "Member", value: "<@" + user.id + ">", inline: true },
-      { name: "Change", value: "**" + action.toUpperCase() + "** " + amount + " " + metric, inline: true },
-      { name: "Lifetime Total", value: String(life[metric]) + " " + metric, inline: true },
-      { name: "This Week", value: String(week[metric]) + " " + metric, inline: true }
-    );
-    if (reason) adjustmentEmbed.addFields({ name: "Reason", value: reason.slice(0, 1024) });
+    const adjustmentCard = makeCard("Activity Adjusted", "A manual activity adjustment was saved.");
+    addCardText(adjustmentCard, "**Member**  <@" + user.id + ">\n**Change**  " + action.toUpperCase() + " " + amount + " " + metric + "\n**Lifetime total**  " + life[metric] + " " + metric + "\n**This week**  " + week[metric] + " " + metric + (reason ? "\n**Reason**  " + reason.slice(0, 800) : ""));
     const avatar = await getRobloxAvatar(linked?.roblox_user_id);
-    if (avatar) adjustmentEmbed.setThumbnail(avatar);
-    return i.reply({ embeds: [adjustmentEmbed], ephemeral: true });
+    if (avatar) adjustmentCard.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent("**Roblox account**"))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
+    return i.reply({ components: [adjustmentCard], flags: v2Flags(true), allowedMentions: { parse: [] } });
   }
 
   if (name === "profile" || name === "requirements") {
     const user=name==="profile"?(i.options.getUser("user")||i.user):i.user,week=statsFor(i.guildId,user.id,weekStartEastern().getTime()),life=statsFor(i.guildId,user.id);
     const link=store().links[i.guildId+":"+user.id],rank=link?.rank_name||link?.rank||"Not synced";
-    const embed = makeEmbed(name === "profile" ? "Activity Profile" : "Weekly Requirements",
+    const profileCard = makeCard(name === "profile" ? "Activity Profile" : "Weekly Requirements",
       name === "profile" ? "A snapshot of this member's activity." : "Your progress toward this server's weekly target.");
-    embed.addFields(
-      { name: "Discord Member", value: "<@" + user.id + ">", inline: true },
-      { name: "Roblox Account", value: link?.roblox_username ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)" : "Not linked", inline: true },
-      { name: "Group Rank", value: String(rank), inline: true },
-      { name: "This Week", value: "**" + week.sessions + "** sessions\n**" + week.minutes + "** minutes", inline: true },
-      { name: "Lifetime", value: "**" + life.sessions + "** sessions\n**" + life.minutes + "** minutes", inline: true },
-      { name: "Weekly Goal", value: "**" + week.minutes + " / " + Number(s.weekly_minutes ?? 60) + " min**\n" + (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Requirement complete" : "🔵 In progress"), inline: true }
-    );
+    const profileText = "**Discord member**  <@" + user.id + ">\n**Roblox account**  " +
+      (link?.roblox_username ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)" : "Not linked") +
+      "\n**Group rank**  " + rank + "\n\n**THIS WEEK**\n" + week.sessions + " sessions  ·  " + week.minutes + " minutes" +
+      "\n**LIFETIME**\n" + life.sessions + " sessions  ·  " + life.minutes + " minutes" +
+      "\n**WEEKLY GOAL**\n" + week.minutes + " / " + Number(s.weekly_minutes ?? 60) + " minutes  ·  " +
+      (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Complete" : "🔵 In progress");
+    const avatar = await getRobloxAvatar(link?.roblox_user_id);
+    if (avatar) {
+      profileCard.addSectionComponents(new SectionBuilder()
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(profileText))
+        .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
+    } else addCardText(profileCard, profileText);
     if (name === "profile") {
       const hist = (store().sessions || []).filter(z => z.guildId === i.guildId && (z.attendees || []).some(v => v.userId === user.id))
         .sort((p, q) => new Date(q.createdAt) - new Date(p.createdAt)).slice(0, 5);
-      embed.addFields({ name: "Recent Sessions", value: hist.length
-        ? hist.map(z => { const v = z.attendees.find(k => k.userId === user.id); return "• **" + (z.type || "Session") + "** — " + Number(v?.minutes || 0) + " min · " + new Date(z.createdAt).toLocaleDateString(); }).join("\n")
-        : "No sessions recorded yet." });
+      profileCard.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
+      addCardText(profileCard, "**RECENT SESSIONS**\n" + (hist.length
+        ? hist.map(z => { const v = z.attendees.find(k => k.userId === user.id); return "• " + (z.type || "Session") + " — " + Number(v?.minutes || 0) + " min · " + new Date(z.createdAt).toLocaleDateString(); }).join("\n")
+        : "No sessions recorded yet."));
     }
-    const avatar = await getRobloxAvatar(link?.roblox_user_id);
-    if (avatar) embed.setThumbnail(avatar);
-    if (link?.roblox_user_id) embed.setURL("https://www.roblox.com/users/" + link.roblox_user_id + "/profile");
-    return i.reply({ embeds: [embed], ephemeral: name === "requirements" });
+    return i.reply({ components: [profileCard], flags: v2Flags(name === "requirements"), allowedMentions: { parse: [] } });
   }
 
   if (name === "leaderboard" || name === "activityreport") {
     const rows = weeklyRows(i.guildId).slice(0, name === "leaderboard" ? 10 : undefined);
-    if (!rows.length) return replyEmbed(i, "Weekly Activity", "No activity has been logged this week yet.");
+    if (!rows.length) return replyCard(i, "Weekly Activity", "No activity has been logged this week yet.");
     const required = Number(s.weekly_minutes ?? 60);
     const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.minutes >= required ? "🟢 " : "🔴 ")) +
       "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (name === "activityreport" ? " / " + required + " min" : "")).join("\n");
-    return replyEmbed(i, name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report", body);
+    const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
+      "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
+    addCardText(board, body);
+    return i.reply({ components: [board], flags: v2Flags(false), allowedMentions: { parse: [] } });
   }
 
   if (name === "excuse") {
     const user = i.options.getUser("user"), start = i.options.getString("start_date"), end = i.options.getString("end_date");
     const reason = i.options.getString("reason");
     const valid = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
-    if (!valid(start) || !valid(end) || start > end) return replyEmbed(i, "Invalid Dates", "Use valid YYYY-MM-DD dates; the end date must not precede the start date.", true);
+    if (!valid(start) || !valid(end) || start > end) return replyCard(i, "Invalid Dates", "Use valid YYYY-MM-DD dates; the end date must not precede the start date.", true);
     store().excuses.push({ guildId: i.guildId, userId: user.id, start, end, reason, createdBy: i.user.id, createdAt: new Date().toISOString() });
     await save();
-    return replyEmbed(i, "Member Excused", "Excused <@" + user.id + "> from **" + start + "** through **" + end + "**.", true);
+    return replyCard(i, "Member Excused", "Excused <@" + user.id + "> from **" + start + "** through **" + end + "**.", true);
   }
 }
+const COMMAND_LABELS = [
+  ["session-log", "Session logging"], ["activity-adjust", "Activity adjustments"],
+  ["profile", "Activity profiles"], ["requirements", "Weekly requirements"],
+  ["leaderboard", "Leaderboard"], ["activityreport", "Activity reports"], ["excuse", "Member excuses"]
+];
+function panelContainer(title, description) {
+  const box = makeCard(title, description);
+  return box;
+}
+function settingsDashboard(guild, s) {
+  const card = panelContainer("TYRA  /  SERVER SETTINGS", "Manage **" + guild.name + "** from one place.\nChoose a category below. Changes apply only to this server.");
+  card.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
+  addCardText(card, "**SERVER OVERVIEW**\nRoblox group: " + (s.group_id || "Not configured") +
+    "\nGame Place ID: " + (s.place_id || "Not configured") +
+    "\nWeekly requirement: " + Number(s.weekly_minutes ?? 60) + " minutes" +
+    "\nActivity logs: " + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
+    "\nLeaderboard channel: " + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured"));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:channels").setLabel("Channels").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function settingsGeneral(guild, s) {
+  const card = panelContainer("GENERAL SETTINGS", "Configure the Roblox group, connected game, and weekly activity target.");
+  addCardText(card, "**Roblox group ID**\n" + (s.group_id || "Not set") +
+    "\n\n**Game Place ID**\n" + (s.place_id || "Not set") +
+    "\n\n**Weekly requirement**\n" + Number(s.weekly_minutes ?? 60) + " minutes");
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:edit_general").setLabel("Edit settings").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function settingsChannels(guild, s) {
+  const card = panelContainer("CHANNEL SETTINGS", "Choose where Tyra sends activity logs and weekly leaderboards.");
+  addCardText(card, "**Activity logs**\n" + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
+    "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured"));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Select activity log channel").setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create private log channel").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function settingsPermissions(guild, s) {
+  const card = panelContainer("COMMAND PERMISSIONS", "Choose a command, then choose the server role allowed to use it. Administrators and users with Manage Server always retain access.");
+  const lines = COMMAND_LABELS.map(([cmd,label]) => "**" + label + "**  " + (s.command_roles?.[cmd] ? "<@&" + s.command_roles[cmd] + ">" : "Default access")).join("\n");
+  addCardText(card, lines);
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId("tyra_settings:permission_command").setPlaceholder("Choose a command to configure")
+      .addOptions(COMMAND_LABELS.map(([value,label]) => ({ label, value })))
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:clear_permissions").setLabel("Reset all command roles").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function settingsRolePicker(command) {
+  const label = COMMAND_LABELS.find(x => x[0] === command)?.[1] || command;
+  const card = panelContainer("SET COMMAND ROLE", "Choose the role that can use **" + label + "**. Admins and Manage Server users are always allowed.");
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:role:" + command).setPlaceholder("Select the allowed role").setMinValues(1).setMaxValues(1)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:clear_role:" + command).setLabel("Remove role restriction").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function generalSettingsModal() {
+  return new ModalBuilder().setCustomId("tyra_settings:modal_general").setTitle("General Tyra Settings").addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("group_id").setLabel("Roblox group ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30)),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("place_id").setLabel("Roblox game Place ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30)),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_minutes").setLabel("Weekly requirement (minutes)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5))
+  );
+}
+async function handleSettingsInteraction(i) {
+  if (!i.customId?.startsWith("tyra_settings:")) return;
+  if (!i.guildId) return i.reply({ components: [makeCard("Server Only", "Use this panel inside a Discord server.")], flags: v2Flags(true) });
+  if (!canManage(i)) return i.reply({ components: [makeCard("Access Restricted", "Only server administrators or members with Manage Server can change settings.")], flags: v2Flags(true) });
+  const s = getSettings(i.guildId);
+  const action = i.customId.slice("tyra_settings:".length);
+  if (action === "home") return i.update({ components: [settingsDashboard(i.guild, s)] });
+  if (action === "general") return i.update({ components: [settingsGeneral(i.guild, s)] });
+  if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
+  if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
+  if (action === "edit_general") return i.showModal(generalSettingsModal());
+  if (action === "modal_general" && i.isModalSubmit()) {
+    const groupId = i.fields.getTextInputValue("group_id").trim();
+    const placeId = i.fields.getTextInputValue("place_id").trim();
+    const weekly = Number(i.fields.getTextInputValue("weekly_minutes").trim());
+    if (groupId && !/^\\d+$/.test(groupId)) return i.reply({ components: [makeCard("Invalid Group ID", "Enter a numeric Roblox group ID.")], flags: v2Flags(true) });
+    if (placeId && !/^\\d+$/.test(placeId)) return i.reply({ components: [makeCard("Invalid Place ID", "Enter a numeric Roblox Place ID.")], flags: v2Flags(true) });
+    if (!Number.isInteger(weekly) || weekly < 0 || weekly > 10080) return i.reply({ components: [makeCard("Invalid Requirement", "Weekly minutes must be between 0 and 10,080.")], flags: v2Flags(true) });
+    if (groupId) s.group_id = groupId;
+    if (placeId) s.place_id = placeId;
+    s.weekly_minutes = weekly;
+    await save();
+    return i.reply({ components: [settingsGeneral(i.guild, s)], flags: v2Flags(true) });
+  }
+  if (action === "permission_command" && i.isStringSelectMenu()) return i.update({ components: [settingsRolePicker(i.values[0])] });
+  if (action.startsWith("role:") && i.isRoleSelectMenu()) {
+    const command = action.slice(5);
+    s.command_roles ||= {};
+    s.command_roles[command] = i.values[0];
+    await save();
+    return i.update({ components: [settingsPermissions(i.guild, s)] });
+  }
+  if (action.startsWith("clear_role:")) {
+    const command = action.slice(11);
+    s.command_roles ||= {};
+    delete s.command_roles[command];
+    await save();
+    return i.update({ components: [settingsPermissions(i.guild, s)] });
+  }
+  if (action === "clear_permissions") {
+    s.command_roles = {};
+    await save();
+    return i.update({ components: [settingsPermissions(i.guild, s)] });
+  }
+  if (action === "log_channel" && i.isChannelSelectMenu()) {
+    s.log_channel_id = i.values[0];
+    await save();
+    return i.update({ components: [settingsChannels(i.guild, s)] });
+  }
+  if (action === "leaderboard_channel" && i.isChannelSelectMenu()) {
+    s.leaderboard_channel_id = i.values[0];
+    await save();
+    return i.update({ components: [settingsChannels(i.guild, s)] });
+  }
+  if (action === "create_logs") {
+    if (!i.guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      return i.reply({ components: [makeCard("Missing Bot Permission", "Tyra needs **Manage Channels** permission to create the private log channel.")], flags: v2Flags(true) });
+    }
+    let channel = i.guild.channels.cache.find(ch => ch.type === ChannelType.GuildText && ch.name === "tyra-logs");
+    if (!channel) {
+      const overwrites = [
+        { id: i.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
+        { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory] }
+      ];
+      if (s.admin_role_id) overwrites.push({ id: s.admin_role_id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
+      channel = await i.guild.channels.create({ name: "tyra-logs", type: ChannelType.GuildText, topic: "Private activity logs from Tyra.", permissionOverwrites: overwrites, reason: "Create Tyra private activity log channel" });
+    }
+    s.log_channel_id = channel.id;
+    await save();
+    return i.update({ components: [settingsChannels(i.guild, s)] });
+  }
+}
+
 async function postLeaderboards() {
   for (const [guildId, settings] of Object.entries(store().guilds)) {
     if (!settings.leaderboard_channel_id) continue;
     try {
       const rows = weeklyRows(guildId).slice(0, 10);
       const channel = await client.channels.fetch(settings.leaderboard_channel_id);
-      if (channel?.isTextBased()) await channel.send({ embeds: [makeEmbed("Weekly Leaderboard", rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions").join("\n") : "No activity logged.")] });
+      if (channel?.isTextBased()) {
+        const board = makeCard("Weekly Leaderboard", "Weekly activity standings.");
+        addCardText(board, rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min · " + r.sessions + " sessions").join("\n") : "No activity logged.");
+        await channel.send({ components: [board], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
+      }
     } catch (e) { console.error("Leaderboard post failed for " + guildId, e); }
   }
 }
@@ -308,13 +420,16 @@ client.once(Events.ClientReady, ready => {
   ready.user.setActivity("Roblox activity", { type: ActivityType.Watching });
 });
 client.on(Events.InteractionCreate, async i => {
-  if (!i.isChatInputCommand()) return;
-  try { await handle(i); }
-  catch (e) {
-    console.error("Command error:", e);
-    const p = { ephemeral: true, embeds: [makeEmbed("Command Error", "Tyra encountered an error. Check the host logs.")] };
-    if (i.replied || i.deferred) await i.followUp(p).catch(() => {});
-    else await i.reply(p).catch(() => {});
+  try {
+    if (i.isChatInputCommand()) return await handle(i);
+    if (i.isButton() || i.isStringSelectMenu() || i.isRoleSelectMenu() || i.isChannelSelectMenu() || i.isModalSubmit()) {
+      return await handleSettingsInteraction(i);
+    }
+  } catch (e) {
+    console.error("Interaction error:", e);
+    const card = makeCard("Something Went Wrong", "Tyra could not complete that action. Check the host logs for details.");
+    if (i.replied || i.deferred) await i.followUp({ components: [card], flags: v2Flags(true) }).catch(() => {});
+    else await i.reply({ components: [card], flags: v2Flags(true) }).catch(() => {});
   }
 });
 async function start() {
