@@ -1,7 +1,7 @@
 require("dotenv").config();
 const {
   Client, GatewayIntentBits, REST, Routes, Events, ActivityType,
-  SlashCommandBuilder, PermissionFlagsBits, ChannelType
+  SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder
 } = require("discord.js");
 const cron = require("node-cron");
 const { connectDatabase, store, save, closeDatabase } = require("./database");
@@ -14,6 +14,13 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
 }
 const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const TYRA_COLOR = 0xF4D03F;
+function makeEmbed(title, description) {
+  return new EmbedBuilder().setColor(TYRA_COLOR).setTitle(title).setDescription(description).setFooter({ text: "Tyra Activity" }).setTimestamp();
+}
+function replyEmbed(i, title, description, ephemeral = false) {
+  return i.reply({ embeds: [makeEmbed(title, description)], ephemeral });
+}
 const commands = [
   new SlashCommandBuilder().setName("session-log").setDescription("Log a shift or training session for a member.")
     .addStringOption(o => o.setName("type").setDescription("Session type").setRequired(true).addChoices({name:"Shift",value:"shift"},{name:"Training",value:"training"}))
@@ -102,12 +109,12 @@ function weeklyRows(guildId){
 function minutesFor(guildId,userId){return statsFor(guildId,userId,weekStartEastern().getTime()).minutes;}
 
 async function handle(i) {
-  if (!i.guildId) return i.reply({ ephemeral: true, content: "Use Tyra inside a server." });
+  if (!i.guildId) return replyEmbed(i, "Server Only", "Use Tyra inside a server.", true);
   const s = getSettings(i.guildId);
   const name = i.commandName;
   const managementCommands = ["session-log", "activity-adjust", "leaderboard", "activityreport", "settings", "excuse"];
   if (managementCommands.includes(name) && !canManage(i)) {
-    return i.reply({ ephemeral: true, content: "You need server Manage Server permission to use this command. Tyra's configured owner can always manage every server." });
+    return replyEmbed(i, "Permission Required", "You need **Administrator** or **Manage Server** permission to use this command.", true);
   }
 
   if (name === "settings") {
@@ -119,10 +126,10 @@ async function handle(i) {
       ["admin_role_id", i.options.getRole("admin_role")?.id],
       ["weekly_minutes", i.options.getInteger("weekly_minutes")]
     ].filter(([, v]) => v !== null && v !== undefined);
-    if (!updates.length) return i.reply({ ephemeral: true, content: "Set the Roblox group ID, the server's single game Place ID, log channel, leaderboard channel, admin role, or weekly minutes." });
+    if (!updates.length) return replyEmbed(i, "Tyra Settings", "Set the Roblox group ID, this server's single game Place ID, log channel, leaderboard channel, admin role, or weekly minutes.", true);
     for (const [key, value] of updates) s[key] = value;
     await save();
-    return i.reply({ ephemeral: true, content: "Tyra settings saved for this server." });
+    return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server.", true);
   }
 
   if (name === "session-log") {
@@ -130,14 +137,14 @@ async function handle(i) {
     store().sessions.push({id:store().nextSessionId++,guildId:i.guildId,loggedBy:i.user.id,type,minutes:mins,note,createdAt:new Date().toISOString(),attendees:[{userId:user.id,minutes:mins,sessions:1}]});
     await save();
     const channel=s.log_channel_id?await client.channels.fetch(s.log_channel_id).catch(()=>null):null;
-    if(channel?.isTextBased())await channel.send("**"+(type==="training"?"Training":"Shift")+" logged**\nMember: <@"+user.id+">\nSessions added: 1\nMinutes: "+mins+(note?"\nNote: "+note:""));
-    return i.reply({ephemeral:true,content:"Logged a "+type+" for <@"+user.id+">. Added 1 session and "+mins+" minutes."});
+    if(channel?.isTextBased())await channel.send({ embeds: [makeEmbed((type==="training"?"Training":"Shift")+" Logged", "**Member:** <@"+user.id+">\n**Sessions added:** 1\n**Minutes:** "+mins+(note?"\n**Note:** "+note:""))] });
+    return replyEmbed(i, "Session Logged", "Logged a "+type+" for <@"+user.id+">.\n**Sessions added:** 1\n**Minutes added:** "+mins, true);
   }
   if (name === "activity-adjust") {
     const user=i.options.getUser("user"),action=i.options.getString("action"),metric=i.options.getString("type"),amount=i.options.getInteger("amount"),reason=i.options.getString("reason");
     store().adjustments ||= [];store().adjustments.push({guildId:i.guildId,userId:user.id,action,metric,amount,reason,createdBy:i.user.id,createdAt:new Date().toISOString()});await save();
     const life=statsFor(i.guildId,user.id),week=statsFor(i.guildId,user.id,weekStartEastern().getTime());
-    return i.reply({ephemeral:true,content:"Updated <@"+user.id+">'s "+metric+" with **"+action+" "+amount+"**.\nLifetime: "+life[metric]+" "+metric+".\nThis week: "+week[metric]+" "+metric+"."+(reason?"\nReason: "+reason:"")});
+    return replyEmbed(i, "Activity Updated", "Updated <@"+user.id+">'s "+metric+" with **"+action+" "+amount+"**.\n**Lifetime:** "+life[metric]+" "+metric+".\n**This week:** "+week[metric]+" "+metric+"."+(reason?"\n**Reason:** "+reason:""), true);
   }
 
   if (name === "profile" || name === "requirements") {
@@ -146,26 +153,26 @@ async function handle(i) {
     let out="**Activity Profile**\n**Member:** <@"+user.id+">\n**Roblox:** "+(link?.roblox_username||"Not linked")+"\n**Rank:** "+rank+"\n**This week:** "+week.sessions+" sessions | "+week.minutes+" minutes\n**Lifetime:** "+life.sessions+" sessions | "+life.minutes+" minutes\n**Weekly requirement:** "+Number(s.weekly_minutes??60)+" minutes — "+(week.minutes>=Number(s.weekly_minutes??60)?"🟢 Complete":"🔴 In progress");
     if(link?.roblox_user_id)out+="\n**Roblox profile:** https://www.roblox.com/users/"+link.roblox_user_id+"/profile";
     if(name==="profile"){const hist=(store().sessions||[]).filter(z=>z.guildId===i.guildId&&(z.attendees||[]).some(v=>v.userId===user.id)).sort((p,q)=>new Date(q.createdAt)-new Date(p.createdAt)).slice(0,10);out+="\n\n**Recent sessions**\n"+(hist.length?hist.map(z=>{const v=z.attendees.find(k=>k.userId===user.id);return "• "+(z.type||"Session")+" — "+Number(v?.minutes||0)+" min — "+new Date(z.createdAt).toLocaleDateString();}).join("\n"):"No sessions recorded yet.");}
-    return i.reply({content:out,ephemeral:name==="requirements"});
+    return replyEmbed(i, name==="profile"?"Activity Profile":"Weekly Requirements", out, name==="requirements");
   }
 
   if (name === "leaderboard" || name === "activityreport") {
     const rows = weeklyRows(i.guildId).slice(0, name === "leaderboard" ? 10 : undefined);
-    if (!rows.length) return i.reply({ content: "No activity has been logged this week yet." });
+    if (!rows.length) return replyEmbed(i, "Weekly Activity", "No activity has been logged this week yet.");
     const required = Number(s.weekly_minutes ?? 60);
     const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.minutes >= required ? "🟢 " : "🔴 ")) +
       "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (name === "activityreport" ? " / " + required + " min" : "")).join("\n");
-    return i.reply({ content: (name === "leaderboard" ? "**Tyra Weekly Leaderboard**\n" : "**Weekly Activity Report**\n") + body });
+    return replyEmbed(i, name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report", body);
   }
 
   if (name === "excuse") {
     const user = i.options.getUser("user"), start = i.options.getString("start_date"), end = i.options.getString("end_date");
     const reason = i.options.getString("reason");
     const valid = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
-    if (!valid(start) || !valid(end) || start > end) return i.reply({ ephemeral: true, content: "Use valid YYYY-MM-DD dates; end date must not precede start date." });
+    if (!valid(start) || !valid(end) || start > end) return replyEmbed(i, "Invalid Dates", "Use valid YYYY-MM-DD dates; the end date must not precede the start date.", true);
     store().excuses.push({ guildId: i.guildId, userId: user.id, start, end, reason, createdBy: i.user.id, createdAt: new Date().toISOString() });
     await save();
-    return i.reply({ ephemeral: true, content: "Excused <@" + user.id + "> from " + start + " through " + end + "." });
+    return replyEmbed(i, "Member Excused", "Excused <@" + user.id + "> from **" + start + "** through **" + end + "**.", true);
   }
 }
 async function postLeaderboards() {
@@ -174,7 +181,7 @@ async function postLeaderboards() {
     try {
       const rows = weeklyRows(guildId).slice(0, 10);
       const channel = await client.channels.fetch(settings.leaderboard_channel_id);
-      if (channel?.isTextBased()) await channel.send("**Tyra Weekly Leaderboard**\n" + (rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions").join("\n") : "No activity logged."));
+      if (channel?.isTextBased()) await channel.send({ embeds: [makeEmbed("Weekly Leaderboard", rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions").join("\n") : "No activity logged.")] });
     } catch (e) { console.error("Leaderboard post failed for " + guildId, e); }
   }
 }
@@ -187,7 +194,7 @@ client.on(Events.InteractionCreate, async i => {
   try { await handle(i); }
   catch (e) {
     console.error("Command error:", e);
-    const p = { ephemeral: true, content: "Tyra encountered an error. Check the host logs." };
+    const p = { ephemeral: true, embeds: [makeEmbed("Command Error", "Tyra encountered an error. Check the host logs.")] };
     if (i.replied || i.deferred) await i.followUp(p).catch(() => {});
     else await i.reply(p).catch(() => {});
   }
@@ -195,12 +202,16 @@ client.on(Events.InteractionCreate, async i => {
 async function start() {
   await connectDatabase();
   console.log("PostgreSQL storage is ready.");
-  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-  await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
-  console.log("Registered " + commands.length + " slash commands.");
-  if (!OWNER_USER_ID) console.warn("OWNER_USER_ID is not set; only members with Manage Server can use management commands.");
-  cron.schedule("0 0 * * 1", postLeaderboards, { timezone: "America/New_York" });
   await client.login(process.env.DISCORD_TOKEN);
+  const botId = client.user.id;
+  if (process.env.CLIENT_ID !== botId) {
+    console.warn("CLIENT_ID (" + process.env.CLIENT_ID + ") does not match the logged-in bot ID (" + botId + "). Registering commands to the logged-in bot.");
+  }
+  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+  const registered = await rest.put(Routes.applicationCommands(botId), { body: commands });
+  console.log("Registered " + registered.length + " GLOBAL slash commands for bot " + botId + ": " + registered.map(x => x.name).join(", "));
+  if (!OWNER_USER_ID) console.warn("OWNER_USER_ID is not set; users with Administrator or Manage Server can use management commands.");
+  cron.schedule("0 0 * * 1", postLeaderboards, { timezone: "America/New_York" });
 }
 start().catch(e => { console.error("Tyra startup failed:", e); process.exit(1); });
 process.on("unhandledRejection", e => console.error("Unhandled rejection:", e));
