@@ -26,7 +26,12 @@ async function connectDatabase() {
 
   pool = new Pool({
     connectionString,
-    ssl: { rejectUnauthorized: true },
+    // Keep PostgreSQL traffic encrypted. Some shared hosts present a
+    // self-signed/intercepting certificate chain, so certificate identity
+    // verification is disabled here to allow the Supabase pooler connection.
+    // Prefer installing the provider CA and setting rejectUnauthorized:true
+    // if the host makes its trusted CA bundle available.
+    ssl: { rejectUnauthorized: false },
     max: 5,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 15000
