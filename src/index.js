@@ -15,10 +15,17 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
 const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 const commands = [
-  new SlashCommandBuilder().setName("session-log").setDescription("Log activity for attendees.")
-    .addStringOption(o => o.setName("attendees").setDescription("Mention users or enter Discord IDs").setRequired(true))
-    .addIntegerOption(o => o.setName("minutes").setDescription("Minutes credited to each attendee").setMinValue(1).setMaxValue(1440).setRequired(true))
+  new SlashCommandBuilder().setName("session-log").setDescription("Log a shift or training session for a member.")
+    .addStringOption(o => o.setName("type").setDescription("Session type").setRequired(true).addChoices({name:"Shift",value:"shift"},{name:"Training",value:"training"}))
+    .addUserOption(o => o.setName("user").setDescription("Member who completed the session").setRequired(true))
+    .addIntegerOption(o => o.setName("minutes").setDescription("Minutes to credit (optional)").setMinValue(0).setMaxValue(1440))
     .addStringOption(o => o.setName("note").setDescription("Optional note").setMaxLength(500)),
+  new SlashCommandBuilder().setName("activity-adjust").setDescription("Add, subtract, or set a member's activity.")
+    .addUserOption(o => o.setName("user").setDescription("Member to adjust").setRequired(true))
+    .addStringOption(o => o.setName("action").setDescription("Adjustment action").setRequired(true).addChoices({name:"Add",value:"add"},{name:"Subtract",value:"subtract"},{name:"Set",value:"set"}))
+    .addStringOption(o => o.setName("type").setDescription("Minutes or sessions").setRequired(true).addChoices({name:"Minutes",value:"minutes"},{name:"Sessions",value:"sessions"}))
+    .addIntegerOption(o => o.setName("amount").setDescription("Number of minutes or sessions").setMinValue(0).setMaxValue(100000).setRequired(true))
+    .addStringOption(o => o.setName("reason").setDescription("Reason").setMaxLength(300)),
   new SlashCommandBuilder().setName("profile").setDescription("View an activity profile.")
     .addUserOption(o => o.setName("user").setDescription("Member to view")),
   new SlashCommandBuilder().setName("requirements").setDescription("Check your weekly activity requirement."),
@@ -26,6 +33,7 @@ const commands = [
   new SlashCommandBuilder().setName("activityreport").setDescription("Show weekly requirement progress."),
   new SlashCommandBuilder().setName("settings").setDescription("Configure Tyra for this server.")
     .addStringOption(o => o.setName("group_id").setDescription("Roblox group ID"))
+    .addStringOption(o => o.setName("place_id").setDescription("The one Roblox game Place ID for this Discord server"))
     .addChannelOption(o => o.setName("log_channel").setDescription("Activity log channel").addChannelTypes(ChannelType.GuildText))
     .addChannelOption(o => o.setName("leaderboard_channel").setDescription("Leaderboard channel").addChannelTypes(ChannelType.GuildText))
     .addRoleOption(o => o.setName("admin_role").setDescription("Tyra admin role"))
@@ -63,31 +71,41 @@ function weekStartEastern() {
 function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
-    group_id: null, log_channel_id: null, leaderboard_channel_id: null,
+    group_id: null, place_id: null, log_channel_id: null,
     admin_role_id: null, weekly_minutes: 60, timezone: "America/New_York"
   };
   return d.guilds[guildId];
 }
-function weeklyRows(guildId) {
-  const since = weekStartEastern().getTime();
-  const totals = new Map();
-  for (const session of store().sessions) {
-    if (session.guildId !== guildId || new Date(session.createdAt).getTime() < since) continue;
-    for (const attendee of session.attendees) {
-      totals.set(attendee.userId, (totals.get(attendee.userId) || 0) + attendee.minutes);
-    }
+function activityEvents(guildId,userId,since=null){
+  const events=[];
+  for(const x of store().sessions||[]){
+    if(x.guildId!==guildId)continue;const at=new Date(x.createdAt||0).getTime();if(since!==null&&at<since)continue;
+    for(const v of x.attendees||[])if(v.userId===userId)events.push({at,minutes:Number(v.minutes||0),sessions:Number(v.sessions??1)});
   }
-  return [...totals.entries()].map(([userId, total]) => ({ userId, total }))
-    .sort((a, b) => b.total - a.total);
+  for(const x of store().adjustments||[]){if(x.guildId!==guildId||x.userId!==userId)continue;const at=new Date(x.createdAt||0).getTime();if(since!==null&&at<since)continue;events.push({at,adjustment:x});}
+  return events.sort((x,y)=>x.at-y.at);
 }
-function minutesFor(guildId, userId) {
-  return weeklyRows(guildId).find(x => x.userId === userId)?.total || 0;
+function statsFor(guildId,userId,since=null){
+  let minutes=0,sessions=0;
+  for(const e of activityEvents(guildId,userId,since)){
+    if(e.adjustment){const a=e.adjustment;let v=a.metric==="minutes"?minutes:sessions;v=a.action==="set"?a.amount:a.action==="subtract"?Math.max(0,v-a.amount):v+a.amount;if(a.metric==="minutes")minutes=v;else sessions=v;}
+    else{minutes+=e.minutes;sessions+=e.sessions;}
+  }
+  return {minutes,sessions};
 }
+function weeklyRows(guildId){
+  const since=weekStartEastern().getTime(),ids=new Set();
+  for(const x of store().sessions||[])if(x.guildId===guildId)for(const v of x.attendees||[])ids.add(v.userId);
+  for(const x of store().adjustments||[])if(x.guildId===guildId)ids.add(x.userId);
+  return [...ids].map(userId=>({userId,...statsFor(guildId,userId,since)})).sort((a,b)=>b.minutes-a.minutes||b.sessions-a.sessions);
+}
+function minutesFor(guildId,userId){return statsFor(guildId,userId,weekStartEastern().getTime()).minutes;}
+
 async function handle(i) {
   if (!i.guildId) return i.reply({ ephemeral: true, content: "Use Tyra inside a server." });
   const s = getSettings(i.guildId);
   const name = i.commandName;
-  const managementCommands = ["session-log", "leaderboard", "activityreport", "settings", "excuse"];
+  const managementCommands = ["session-log", "activity-adjust", "leaderboard", "activityreport", "settings", "excuse"];
   if (managementCommands.includes(name) && !canManage(i)) {
     return i.reply({ ephemeral: true, content: "You need server Manage Server permission to use this command. Tyra's configured owner can always manage every server." });
   }
@@ -95,50 +113,48 @@ async function handle(i) {
   if (name === "settings") {
     const updates = [
       ["group_id", i.options.getString("group_id")],
+      ["place_id", i.options.getString("place_id")],
       ["log_channel_id", i.options.getChannel("log_channel")?.id],
       ["leaderboard_channel_id", i.options.getChannel("leaderboard_channel")?.id],
       ["admin_role_id", i.options.getRole("admin_role")?.id],
       ["weekly_minutes", i.options.getInteger("weekly_minutes")]
     ].filter(([, v]) => v !== null && v !== undefined);
-    if (!updates.length) return i.reply({ ephemeral: true, content: "Set at least one option: group ID, log channel, leaderboard channel, admin role, or weekly minutes." });
+    if (!updates.length) return i.reply({ ephemeral: true, content: "Set the Roblox group ID, the server's single game Place ID, log channel, leaderboard channel, admin role, or weekly minutes." });
     for (const [key, value] of updates) s[key] = value;
     await save();
     return i.reply({ ephemeral: true, content: "Tyra settings saved for this server." });
   }
 
   if (name === "session-log") {
-    const ids = [...new Set((i.options.getString("attendees").match(/\d{15,20}/g) || []))];
-    if (!ids.length) return i.reply({ ephemeral: true, content: "Add user mentions or Discord IDs in attendees." });
-    const mins = i.options.getInteger("minutes");
-    const note = i.options.getString("note");
-    store().sessions.push({
-      id: store().nextSessionId++, guildId: i.guildId, loggedBy: i.user.id,
-      minutes: mins, note, createdAt: new Date().toISOString(),
-      attendees: ids.map(userId => ({ userId, minutes: mins }))
-    });
+    const user=i.options.getUser("user"),type=i.options.getString("type"),mins=i.options.getInteger("minutes")??0,note=i.options.getString("note");
+    store().sessions.push({id:store().nextSessionId++,guildId:i.guildId,loggedBy:i.user.id,type,minutes:mins,note,createdAt:new Date().toISOString(),attendees:[{userId:user.id,minutes:mins,sessions:1}]});
     await save();
-    const channel = s.log_channel_id ? await client.channels.fetch(s.log_channel_id).catch(() => null) : null;
-    if (channel?.isTextBased()) await channel.send("**Activity logged**\nAttendees: " + ids.map(id => "<@" + id + ">").join(", ") + "\nMinutes each: " + mins + (note ? "\nNote: " + note : ""));
-    return i.reply({ ephemeral: true, content: "Saved " + mins + " minutes for " + ids.length + " attendee(s)." });
+    const channel=s.log_channel_id?await client.channels.fetch(s.log_channel_id).catch(()=>null):null;
+    if(channel?.isTextBased())await channel.send("**"+(type==="training"?"Training":"Shift")+" logged**\nMember: <@"+user.id+">\nSessions added: 1\nMinutes: "+mins+(note?"\nNote: "+note:""));
+    return i.reply({ephemeral:true,content:"Logged a "+type+" for <@"+user.id+">. Added 1 session and "+mins+" minutes."});
+  }
+  if (name === "activity-adjust") {
+    const user=i.options.getUser("user"),action=i.options.getString("action"),metric=i.options.getString("type"),amount=i.options.getInteger("amount"),reason=i.options.getString("reason");
+    store().adjustments ||= [];store().adjustments.push({guildId:i.guildId,userId:user.id,action,metric,amount,reason,createdBy:i.user.id,createdAt:new Date().toISOString()});await save();
+    const life=statsFor(i.guildId,user.id),week=statsFor(i.guildId,user.id,weekStartEastern().getTime());
+    return i.reply({ephemeral:true,content:"Updated <@"+user.id+">'s "+metric+" with **"+action+" "+amount+"**.\nLifetime: "+life[metric]+" "+metric+".\nThis week: "+week[metric]+" "+metric+"."+(reason?"\nReason: "+reason:"")});
   }
 
   if (name === "profile" || name === "requirements") {
-    const user = name === "profile" ? (i.options.getUser("user") || i.user) : i.user;
-    const mins = minutesFor(i.guildId, user.id);
-    const link = store().links[i.guildId + ":" + user.id];
-    let out = "**Member:** <@" + user.id + ">\n**Roblox:** " + (link?.roblox_username || "Not linked") +
-      "\n**This week:** " + mins + " / " + Number(s.weekly_minutes ?? 60) + " minutes\n**Requirement:** " +
-      (mins >= Number(s.weekly_minutes ?? 60) ? "🟢 Complete" : "🔴 In progress");
-    if (link?.roblox_user_id) out += "\n**Roblox profile:** https://www.roblox.com/users/" + link.roblox_user_id + "/profile";
-    return i.reply({ content: out, ephemeral: name === "requirements" });
+    const user=name==="profile"?(i.options.getUser("user")||i.user):i.user,week=statsFor(i.guildId,user.id,weekStartEastern().getTime()),life=statsFor(i.guildId,user.id);
+    const link=store().links[i.guildId+":"+user.id],rank=link?.rank_name||link?.rank||"Not synced";
+    let out="**Activity Profile**\n**Member:** <@"+user.id+">\n**Roblox:** "+(link?.roblox_username||"Not linked")+"\n**Rank:** "+rank+"\n**This week:** "+week.sessions+" sessions | "+week.minutes+" minutes\n**Lifetime:** "+life.sessions+" sessions | "+life.minutes+" minutes\n**Weekly requirement:** "+Number(s.weekly_minutes??60)+" minutes — "+(week.minutes>=Number(s.weekly_minutes??60)?"🟢 Complete":"🔴 In progress");
+    if(link?.roblox_user_id)out+="\n**Roblox profile:** https://www.roblox.com/users/"+link.roblox_user_id+"/profile";
+    if(name==="profile"){const hist=(store().sessions||[]).filter(z=>z.guildId===i.guildId&&(z.attendees||[]).some(v=>v.userId===user.id)).sort((p,q)=>new Date(q.createdAt)-new Date(p.createdAt)).slice(0,10);out+="\n\n**Recent sessions**\n"+(hist.length?hist.map(z=>{const v=z.attendees.find(k=>k.userId===user.id);return "• "+(z.type||"Session")+" — "+Number(v?.minutes||0)+" min — "+new Date(z.createdAt).toLocaleDateString();}).join("\n"):"No sessions recorded yet.");}
+    return i.reply({content:out,ephemeral:name==="requirements"});
   }
 
   if (name === "leaderboard" || name === "activityreport") {
     const rows = weeklyRows(i.guildId).slice(0, name === "leaderboard" ? 10 : undefined);
     if (!rows.length) return i.reply({ content: "No activity has been logged this week yet." });
     const required = Number(s.weekly_minutes ?? 60);
-    const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.total >= required ? "🟢 " : "🔴 ")) +
-      "<@" + r.userId + "> — " + r.total + " min" + (name === "activityreport" ? " / " + required + " min" : "")).join("\n");
+    const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.minutes >= required ? "🟢 " : "🔴 ")) +
+      "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (name === "activityreport" ? " / " + required + " min" : "")).join("\n");
     return i.reply({ content: (name === "leaderboard" ? "**Tyra Weekly Leaderboard**\n" : "**Weekly Activity Report**\n") + body });
   }
 
@@ -158,7 +174,7 @@ async function postLeaderboards() {
     try {
       const rows = weeklyRows(guildId).slice(0, 10);
       const channel = await client.channels.fetch(settings.leaderboard_channel_id);
-      if (channel?.isTextBased()) await channel.send("**Tyra Weekly Leaderboard**\n" + (rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.total + " min").join("\n") : "No activity logged."));
+      if (channel?.isTextBased()) await channel.send("**Tyra Weekly Leaderboard**\n" + (rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions").join("\n") : "No activity logged."));
     } catch (e) { console.error("Leaderboard post failed for " + guildId, e); }
   }
 }
