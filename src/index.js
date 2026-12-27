@@ -17,7 +17,9 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
   }
 }
 const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
+let unsavedMessageCount = 0;
+let messageSaveInProgress = false;
 const TYRA_COLOR = 0x2878D0;
 const TYRA_DARK_BLUE = 0x174A7E;
 function makeCard(title, description, accent = TYRA_COLOR) {
@@ -120,7 +122,7 @@ function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
     group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
-    admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, timezone: "America/New_York"
+    admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, weekly_messages: 0, timezone: "America/New_York"
   };
   return d.guilds[guildId];
 }
@@ -141,11 +143,29 @@ function statsFor(guildId,userId,since=null){
   }
   return {minutes,sessions};
 }
+function messageWeekKey(guildId, userId, weekStart = weekStartEastern()) {
+  return guildId + ":" + userId + ":" + weekStart.toISOString();
+}
+function messagesThisWeek(guildId, userId) {
+  return Number(store().message_counts?.[messageWeekKey(guildId, userId)] || 0);
+}
+async function flushMessageCounts() {
+  if (!unsavedMessageCount || messageSaveInProgress) return;
+  messageSaveInProgress = true;
+  try { await save(); unsavedMessageCount = 0; }
+  catch (error) { console.error("Could not save Discord message counts:", error.message); }
+  finally { messageSaveInProgress = false; }
+}
 function weeklyRows(guildId){
   const since=weekStartEastern().getTime(),ids=new Set();
   for(const x of store().sessions||[])if(x.guildId===guildId)for(const v of x.attendees||[])ids.add(v.userId);
   for(const x of store().adjustments||[])if(x.guildId===guildId)ids.add(x.userId);
-  return [...ids].map(userId=>({userId,...statsFor(guildId,userId,since)})).sort((a,b)=>b.minutes-a.minutes||b.sessions-a.sessions);
+  const prefix = guildId + ":" + weekStartEastern().toISOString();
+  for (const key of Object.keys(store().message_counts || {})) if (key.startsWith(guildId + ":")) {
+    const parts = key.split(":");
+    if (parts.slice(2).join(":") === weekStartEastern().toISOString()) ids.add(parts[1]);
+  }
+  return [...ids].map(userId=>({userId,...statsFor(guildId,userId,since),messages:messagesThisWeek(guildId,userId)})).sort((a,b)=>b.minutes-a.minutes||b.sessions-a.sessions||b.messages-a.messages);
 }
 function minutesFor(guildId,userId){return statsFor(guildId,userId,weekStartEastern().getTime()).minutes;}
 
@@ -192,12 +212,15 @@ async function handle(i) {
     const link=store().links[i.guildId+":"+user.id],rank=link?.rank_name||link?.rank||"Not synced";
     const profileCard = makeCard(name === "profile" ? "Activity Profile" : "Weekly Requirements",
       name === "profile" ? "A snapshot of this member's activity." : "Your progress toward this server's weekly target.");
+    const messageGoal = Number(s.weekly_messages || 0);
+    const messageProgress = messagesThisWeek(i.guildId, user.id);
     const profileText = "**Discord member**  <@" + user.id + ">\n**Roblox account**  " +
       (link?.roblox_username ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)" : "Not linked") +
       "\n**Group rank**  " + rank + "\n\n**THIS WEEK**\n" + week.sessions + " sessions  ·  " + week.minutes + " minutes" +
       "\n**LIFETIME**\n" + life.sessions + " sessions  ·  " + life.minutes + " minutes" +
       "\n**WEEKLY GOAL**\n" + week.minutes + " / " + Number(s.weekly_minutes ?? 60) + " minutes  ·  " +
-      (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Complete" : "🔵 In progress");
+      (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Complete" : "🔵 In progress") +
+      (messageGoal > 0 ? "\n**WEEKLY DISCORD MESSAGES**\n" + messageProgress + " / " + messageGoal + " messages  ·  " + (messageProgress >= messageGoal ? "🟢 Complete" : "🔵 In progress") : "");
     const avatar = await getRobloxAvatar(link?.roblox_user_id);
     if (avatar) {
       profileCard.addSectionComponents(new SectionBuilder()
@@ -219,8 +242,9 @@ async function handle(i) {
     const rows = weeklyRows(i.guildId).slice(0, name === "leaderboard" ? 10 : undefined);
     if (!rows.length) return replyCard(i, "Weekly Activity", "No activity has been logged this week yet.");
     const required = Number(s.weekly_minutes ?? 60);
+    const messageRequired = Number(s.weekly_messages || 0);
     const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.minutes >= required ? "🟢 " : "🔴 ")) +
-      "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (name === "activityreport" ? " / " + required + " min" : "")).join("\n");
+      "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (Number(s.weekly_messages || 0) > 0 ? ", " + r.messages + " messages" : "") + (name === "activityreport" ? " / " + required + " min" + (Number(s.weekly_messages || 0) > 0 ? " · " + Number(s.weekly_messages) + " messages" : "") : "")).join("\n");
     const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
       "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
     addCardText(board, body);
@@ -345,6 +369,7 @@ function settingsDashboard(guild, s) {
     "\nGame Place ID: " + (s.place_id || "Not configured") +
     "\nWeekly requirement: " + Number(s.weekly_minutes ?? 60) + " minutes" +
     "\nActivity logs: " + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
+    "\nWeekly Discord messages: " + (Number(s.weekly_messages || 0) > 0 ? Number(s.weekly_messages) + " messages" : "Disabled") +
     "\nLeaderboard channel: " + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
@@ -357,7 +382,8 @@ function settingsGeneral(guild, s) {
   const card = panelContainer("GENERAL SETTINGS", "Configure the Roblox group, connected game, and weekly activity target.");
   addCardText(card, "**Roblox group ID**\n" + (s.group_id || "Not set") +
     "\n\n**Game Place ID**\n" + (s.place_id || "Not set") +
-    "\n\n**Weekly requirement**\n" + Number(s.weekly_minutes ?? 60) + " minutes");
+    "\n\n**Weekly requirement**\n" + Number(s.weekly_minutes ?? 60) + " minutes" +
+    "\n\n**Weekly Discord messages**\n" + (Number(s.weekly_messages || 0) > 0 ? Number(s.weekly_messages) + " messages" : "Disabled"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:edit_general").setLabel("Edit settings").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
@@ -418,7 +444,8 @@ function generalSettingsModal(settings) {
   return new ModalBuilder().setCustomId("tyra_settings:modal_general").setTitle("General Tyra Settings").addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("group_id").setLabel("Roblox group ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30).setValue(String(settings.group_id || ""))),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("place_id").setLabel("Roblox game Place ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30).setValue(String(settings.place_id || ""))),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_minutes").setLabel("Weekly requirement (minutes)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5).setValue(String(settings.weekly_minutes ?? 60)))
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_minutes").setLabel("Weekly requirement (minutes)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5).setValue(String(settings.weekly_minutes ?? 60))),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_messages").setLabel("Weekly Discord messages (0 = disabled)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(6).setValue(String(settings.weekly_messages || 0)))
   );
 }
 async function handleSettingsInteraction(i) {
@@ -436,12 +463,15 @@ async function handleSettingsInteraction(i) {
     const groupId = i.fields.getTextInputValue("group_id").trim();
     const placeId = i.fields.getTextInputValue("place_id").trim();
     const weekly = Number(i.fields.getTextInputValue("weekly_minutes").trim());
+    const weeklyMessages = Number(i.fields.getTextInputValue("weekly_messages").trim());
     if (groupId && !/^\d+$/.test(groupId)) return i.reply({ components: [makeCard("Invalid Group ID", "Enter a numeric Roblox group ID.")], flags: v2Flags(true) });
     if (placeId && !/^\d+$/.test(placeId)) return i.reply({ components: [makeCard("Invalid Place ID", "Enter a numeric Roblox Place ID.")], flags: v2Flags(true) });
     if (!Number.isInteger(weekly) || weekly < 0 || weekly > 10080) return i.reply({ components: [makeCard("Invalid Requirement", "Weekly minutes must be between 0 and 10,080.")], flags: v2Flags(true) });
+    if (!Number.isInteger(weeklyMessages) || weeklyMessages < 0 || weeklyMessages > 100000) return i.reply({ components: [makeCard("Invalid Message Requirement", "Weekly messages must be between 0 and 100,000. Use 0 to disable message tracking.")], flags: v2Flags(true) });
     if (groupId) s.group_id = groupId;
     if (placeId) s.place_id = placeId;
     s.weekly_minutes = weekly;
+    s.weekly_messages = weeklyMessages;
     await save();
     return i.reply({ components: [settingsGeneral(i.guild, s)], flags: v2Flags(true) });
   }
@@ -523,6 +553,18 @@ async function postLeaderboards() {
     } catch (e) { console.error("Leaderboard post failed for " + guildId, e); }
   }
 }
+client.on(Events.MessageCreate, message => {
+  if (!message.guildId || message.author.bot || message.system || !message.inGuild()) return;
+  const settings = getSettings(message.guildId);
+  if (Number(settings.weekly_messages || 0) <= 0) return;
+  store().message_counts ||= {};
+  const key = messageWeekKey(message.guildId, message.author.id);
+  store().message_counts[key] = Number(store().message_counts[key] || 0) + 1;
+  unsavedMessageCount++;
+  if (unsavedMessageCount >= 20) void flushMessageCounts();
+});
+setInterval(() => { void flushMessageCounts(); }, 30000);
+
 client.once(Events.ClientReady, ready => {
   console.log("Tyra online as " + ready.user.tag);
   ready.user.setActivity("Roblox activity", { type: ActivityType.Watching });
