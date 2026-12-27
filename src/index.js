@@ -325,11 +325,11 @@ function settingsRolePicker(command) {
   ));
   return card;
 }
-function generalSettingsModal() {
+function generalSettingsModal(settings) {
   return new ModalBuilder().setCustomId("tyra_settings:modal_general").setTitle("General Tyra Settings").addComponents(
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("group_id").setLabel("Roblox group ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30)),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("place_id").setLabel("Roblox game Place ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30)),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_minutes").setLabel("Weekly requirement (minutes)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5))
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("group_id").setLabel("Roblox group ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30).setValue(String(settings.group_id || ""))),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("place_id").setLabel("Roblox game Place ID").setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(30).setValue(String(settings.place_id || ""))),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("weekly_minutes").setLabel("Weekly requirement (minutes)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(5).setValue(String(settings.weekly_minutes ?? 60)))
   );
 }
 async function handleSettingsInteraction(i) {
@@ -342,13 +342,13 @@ async function handleSettingsInteraction(i) {
   if (action === "general") return i.update({ components: [settingsGeneral(i.guild, s)] });
   if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
   if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
-  if (action === "edit_general") return i.showModal(generalSettingsModal());
+  if (action === "edit_general") return i.showModal(generalSettingsModal(s));
   if (action === "modal_general" && i.isModalSubmit()) {
     const groupId = i.fields.getTextInputValue("group_id").trim();
     const placeId = i.fields.getTextInputValue("place_id").trim();
     const weekly = Number(i.fields.getTextInputValue("weekly_minutes").trim());
-    if (groupId && !/^\\d+$/.test(groupId)) return i.reply({ components: [makeCard("Invalid Group ID", "Enter a numeric Roblox group ID.")], flags: v2Flags(true) });
-    if (placeId && !/^\\d+$/.test(placeId)) return i.reply({ components: [makeCard("Invalid Place ID", "Enter a numeric Roblox Place ID.")], flags: v2Flags(true) });
+    if (groupId && !/^\d+$/.test(groupId)) return i.reply({ components: [makeCard("Invalid Group ID", "Enter a numeric Roblox group ID.")], flags: v2Flags(true) });
+    if (placeId && !/^\d+$/.test(placeId)) return i.reply({ components: [makeCard("Invalid Place ID", "Enter a numeric Roblox Place ID.")], flags: v2Flags(true) });
     if (!Number.isInteger(weekly) || weekly < 0 || weekly > 10080) return i.reply({ components: [makeCard("Invalid Requirement", "Weekly minutes must be between 0 and 10,080.")], flags: v2Flags(true) });
     if (groupId) s.group_id = groupId;
     if (placeId) s.place_id = placeId;
