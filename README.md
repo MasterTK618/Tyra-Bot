@@ -7,7 +7,7 @@ Discord activity tracking bot. Persistent data is stored in Neon PostgreSQL. Eac
 Required in your hosting panel:
 - `DISCORD_TOKEN` — Discord bot token
 - `CLIENT_ID` — Discord application ID
-- `DATABASE_URL` — Neon PostgreSQL connection string (use the connection string from the Neon dashboard; keep it secret)
+- `DATABASE_URL (or `MYSQL_HOST` if your hosting panel requires that variable name)` — Neon PostgreSQL connection string (use the connection string from the Neon dashboard; keep it secret)
 
 Neon connection strings should use TLS. Do not commit `.env`, `.env.local`, or credentials to GitHub.
 
