@@ -152,8 +152,13 @@ function messagesThisWeek(guildId, userId) {
 async function flushMessageCounts() {
   if (!unsavedMessageCount || messageSaveInProgress) return;
   messageSaveInProgress = true;
-  try { await save(); unsavedMessageCount = 0; }
-  catch (error) { console.error("Could not save Discord message counts:", error.message); }
+  const batch = unsavedMessageCount;
+  unsavedMessageCount = 0;
+  try { await save(); }
+  catch (error) {
+    unsavedMessageCount += batch;
+    console.error("Could not save Discord message counts:", error.message);
+  }
   finally { messageSaveInProgress = false; }
 }
 function weeklyRows(guildId){
