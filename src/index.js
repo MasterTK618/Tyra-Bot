@@ -48,15 +48,18 @@ async function getRobloxAvatar(userId) {
   }
 }
 async function replyCard(i, title, description, ephemeral = false, robloxUserId = null) {
-  const card = makeCard(title, description);
+  const card = new ContainerBuilder().setAccentColor(TYRA_COLOR);
+  card.addTextDisplayComponents(new TextDisplayBuilder().setContent("# " + title));
   const avatar = await getRobloxAvatar(robloxUserId);
   if (avatar) {
-    const section = new SectionBuilder()
+    card.addSectionComponents(new SectionBuilder()
       .addTextDisplayComponents(new TextDisplayBuilder().setContent(description || ""))
-      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar"));
-    const components = [makeCard(title, ""), section];
-    return i.reply({ components, flags: v2Flags(ephemeral), allowedMentions: { parse: [] } });
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
+  } else if (description) {
+    card.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
   }
+  card.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
+  card.addTextDisplayComponents(new TextDisplayBuilder().setContent("-# TYRA  •  Activity Management"));
   return i.reply({ components: [card], flags: v2Flags(ephemeral), allowedMentions: { parse: [] } });
 }
 const commands = [
