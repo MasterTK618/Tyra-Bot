@@ -160,7 +160,6 @@ function weeklyRows(guildId){
   const since=weekStartEastern().getTime(),ids=new Set();
   for(const x of store().sessions||[])if(x.guildId===guildId)for(const v of x.attendees||[])ids.add(v.userId);
   for(const x of store().adjustments||[])if(x.guildId===guildId)ids.add(x.userId);
-  const prefix = guildId + ":" + weekStartEastern().toISOString();
   for (const key of Object.keys(store().message_counts || {})) if (key.startsWith(guildId + ":")) {
     const parts = key.split(":");
     if (parts.slice(2).join(":") === weekStartEastern().toISOString()) ids.add(parts[1]);
@@ -243,8 +242,13 @@ async function handle(i) {
     if (!rows.length) return replyCard(i, "Weekly Activity", "No activity has been logged this week yet.");
     const required = Number(s.weekly_minutes ?? 60);
     const messageRequired = Number(s.weekly_messages || 0);
-    const body = rows.map((r, n) => (name === "leaderboard" ? (n + 1) + ". " : (r.minutes >= required ? "🟢 " : "🔴 ")) +
-      "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" + (Number(s.weekly_messages || 0) > 0 ? ", " + r.messages + " messages" : "") + (name === "activityreport" ? " / " + required + " min" + (Number(s.weekly_messages || 0) > 0 ? " · " + Number(s.weekly_messages) + " messages" : "") : "")).join("\n");
+    const body = rows.map((r, n) => {
+      const passed = r.minutes >= required && (messageRequired <= 0 || r.messages >= messageRequired);
+      return (name === "leaderboard" ? (n + 1) + ". " : (passed ? "🟢 " : "🔴 ")) +
+        "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" +
+        (messageRequired > 0 ? ", " + r.messages + " messages" : "") +
+        (name === "activityreport" ? " / " + required + " min" + (messageRequired > 0 ? " · " + messageRequired + " messages" : "") : "");
+    }).join("\n");
     const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
       "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
     addCardText(board, body);
@@ -547,7 +551,7 @@ async function postLeaderboards() {
       const channel = await client.channels.fetch(settings.leaderboard_channel_id);
       if (channel?.isTextBased()) {
         const board = makeCard("Weekly Leaderboard", "Weekly activity standings.");
-        addCardText(board, rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min · " + r.sessions + " sessions").join("\n") : "No activity logged.");
+        addCardText(board, rows.length ? rows.map((r,n) => (n+1) + ". <@" + r.userId + "> — " + r.minutes + " min · " + r.sessions + " sessions" + (Number(settings.weekly_messages || 0) > 0 ? " · " + r.messages + " messages" : "")).join("\n") : "No activity logged.");
         await channel.send({ components: [board], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } });
       }
     } catch (e) { console.error("Leaderboard post failed for " + guildId, e); }
