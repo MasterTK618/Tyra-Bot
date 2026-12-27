@@ -231,7 +231,7 @@ async function handle(i) {
       (link?.roblox_username
         ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)"
         : "Roblox not linked") +
-      "\\n**Rank**  " + rank;
+      "\n**Rank**  " + rank;
     const avatar = await getRobloxAvatar(link?.roblox_user_id);
     if (avatar) {
       profileCard.addSectionComponents(new SectionBuilder()
@@ -242,8 +242,8 @@ async function handle(i) {
     }
 
     const statsText = "**THIS WEEK**  " + week.minutes + " min  ·  " + week.sessions + " sessions" +
-      "\\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions" +
-      "\\n**WEEKLY GOAL**  " + week.minutes + " / " + minuteGoal + " min  " + (goalDone ? "🟢" : "🔵");
+      "\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions" +
+      "\n**WEEKLY GOAL**  " + week.minutes + " / " + minuteGoal + " min  " + (goalDone ? "🟢" : "🔵");
     addCardText(profileCard, statsText);
     if (messageGoal > 0) {
       addCardText(profileCard, "**MESSAGES**  " + messageProgress + " / " + messageGoal + "  " + (messagesDone ? "🟢" : "🔵"));
