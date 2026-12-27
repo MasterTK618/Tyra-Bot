@@ -52,6 +52,7 @@ const commands = [
     .addRoleOption(o => o.setName("leaderboard_role").setDescription("Role allowed to use /leaderboard"))
     .addRoleOption(o => o.setName("activityreport_role").setDescription("Role allowed to use /activityreport"))
     .addRoleOption(o => o.setName("excuse_role").setDescription("Role allowed to use /excuse"))
+    .addBooleanOption(o => o.setName("clear_command_roles").setDescription("Remove all configured command role restrictions"))
     .addIntegerOption(o => o.setName("weekly_minutes").setDescription("Weekly required minutes").setMinValue(0).setMaxValue(10080)),
   new SlashCommandBuilder().setName("excuse").setDescription("Excuse a member for a date range.")
     .addUserOption(o => o.setName("user").setDescription("Member to excuse").setRequired(true))
@@ -179,9 +180,11 @@ async function handle(i) {
     ];
     const roleUpdates = roleOptions.map(([command, option]) => [command, i.options.getRole(option)?.id])
       .filter(([, roleId]) => roleId);
-    if (!updates.length && !roleUpdates.length) return replyEmbed(i, "Tyra Settings", "Configure this server's Roblox IDs, log channels, admin role, weekly minutes, or command access roles. Set a role option to control who can use that command; leave it unset for its default access.", true);
+    const clearCommandRoles = i.options.getBoolean("clear_command_roles") === true;
+    if (!updates.length && !roleUpdates.length && !clearCommandRoles) return replyEmbed(i, "Tyra Settings", "Configure this server's Roblox IDs, log channels, admin role, weekly minutes, or command access roles. Set a role option to control who can use that command; leave it unset for its default access.", true);
     for (const [key, value] of updates) s[key] = value;
     s.command_roles ||= {};
+    if (clearCommandRoles) s.command_roles = {};
     for (const [command, roleId] of roleUpdates) s.command_roles[command] = roleId;
     await save();
     return replyEmbed(i, "Settings Saved", "Tyra settings have been saved for this server. Command role restrictions apply only in this server.", true);
