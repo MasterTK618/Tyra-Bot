@@ -71,7 +71,7 @@ function weekStartEastern() {
 function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
-    group_id: null, place_id: null, log_channel_id: null,
+    group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
     admin_role_id: null, weekly_minutes: 60, timezone: "America/New_York"
   };
   return d.guilds[guildId];
