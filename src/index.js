@@ -4,7 +4,7 @@ const {
   SlashCommandBuilder, PermissionFlagsBits, ChannelType
 } = require("discord.js");
 const cron = require("node-cron");
-const { connectDatabase, store, save } = require("./database");
+const { connectDatabase, store, save, closeDatabase } = require("./database");
 
 for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
   if (!process.env[key]) {
@@ -95,7 +95,7 @@ async function handle(i) {
     ].filter(([, v]) => v !== null && v !== undefined);
     if (!updates.length) return i.reply({ ephemeral: true, content: "Set at least one option: group ID, log channel, leaderboard channel, admin role, or weekly minutes." });
     for (const [key, value] of updates) s[key] = value;
-    save();
+    await save();
     return i.reply({ ephemeral: true, content: "Tyra settings saved for this server." });
   }
 
@@ -109,7 +109,7 @@ async function handle(i) {
       minutes: mins, note, createdAt: new Date().toISOString(),
       attendees: ids.map(userId => ({ userId, minutes: mins }))
     });
-    save();
+    await save();
     const channel = s.log_channel_id ? await client.channels.fetch(s.log_channel_id).catch(() => null) : null;
     if (channel?.isTextBased()) await channel.send("**Activity logged**\nAttendees: " + ids.map(id => "<@" + id + ">").join(", ") + "\nMinutes each: " + mins + (note ? "\nNote: " + note : ""));
     return i.reply({ ephemeral: true, content: "Saved " + mins + " minutes for " + ids.length + " attendee(s)." });
@@ -141,7 +141,7 @@ async function handle(i) {
     const valid = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
     if (!valid(start) || !valid(end) || start > end) return i.reply({ ephemeral: true, content: "Use valid YYYY-MM-DD dates; end date must not precede start date." });
     store().excuses.push({ guildId: i.guildId, userId: user.id, start, end, reason, createdBy: i.user.id, createdAt: new Date().toISOString() });
-    save();
+    await save();
     return i.reply({ ephemeral: true, content: "Excused <@" + user.id + "> from " + start + " through " + end + "." });
   }
 }
@@ -171,7 +171,7 @@ client.on(Events.InteractionCreate, async i => {
 });
 async function start() {
   await connectDatabase();
-  console.log("Local JSON storage ready at data/tyra-data.json.");
+  console.log("Neon PostgreSQL storage is ready.");
   const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
   await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
   console.log("Registered " + commands.length + " slash commands.");
@@ -180,3 +180,5 @@ async function start() {
 }
 start().catch(e => { console.error("Tyra startup failed:", e); process.exit(1); });
 process.on("unhandledRejection", e => console.error("Unhandled rejection:", e));
+process.on("SIGINT", async () => { await closeDatabase().catch(() => {}); process.exit(0); });
+process.on("SIGTERM", async () => { await closeDatabase().catch(() => {}); process.exit(0); });
