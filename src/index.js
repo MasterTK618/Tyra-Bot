@@ -212,32 +212,41 @@ async function handle(i) {
   }
 
   if (name === "profile" || name === "requirements") {
-    const user=name==="profile"?(i.options.getUser("user")||i.user):i.user,week=statsFor(i.guildId,user.id,weekStartEastern().getTime()),life=statsFor(i.guildId,user.id);
-    const link=store().links[i.guildId+":"+user.id],rank=link?.rank_name||link?.rank||"Not synced";
-    const profileCard = makeCard(name === "profile" ? "Activity Profile" : "Weekly Requirements",
-      name === "profile" ? "A snapshot of this member's activity." : "Your progress toward this server's weekly target.");
+    const user = name === "profile" ? (i.options.getUser("user") || i.user) : i.user;
+    const week = statsFor(i.guildId, user.id, weekStartEastern().getTime());
+    const life = statsFor(i.guildId, user.id);
+    const link = store().links[i.guildId + ":" + user.id];
+    const rank = link?.rank_name || link?.rank || "Not synced";
     const messageGoal = Number(s.weekly_messages || 0);
     const messageProgress = messagesThisWeek(i.guildId, user.id);
-    const profileText = "**Discord member**  <@" + user.id + ">\n**Roblox account**  " +
-      (link?.roblox_username ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)" : "Not linked") +
-      "\n**Group rank**  " + rank + "\n\n**THIS WEEK**\n" + week.sessions + " sessions  ·  " + week.minutes + " minutes" +
-      "\n**LIFETIME**\n" + life.sessions + " sessions  ·  " + life.minutes + " minutes" +
-      "\n**WEEKLY GOAL**\n" + week.minutes + " / " + Number(s.weekly_minutes ?? 60) + " minutes  ·  " +
-      (week.minutes >= Number(s.weekly_minutes ?? 60) ? "🟢 Complete" : "🔵 In progress") +
-      (messageGoal > 0 ? "\n**WEEKLY DISCORD MESSAGES**\n" + messageProgress + " / " + messageGoal + " messages  ·  " + (messageProgress >= messageGoal ? "🟢 Complete" : "🔵 In progress") : "");
+    const minuteGoal = Number(s.weekly_minutes ?? 60);
+    const goalDone = week.minutes >= minuteGoal;
+    const messagesDone = messageGoal > 0 && messageProgress >= messageGoal;
+
+    const profileCard = makeCard(
+      name === "profile" ? "Activity Profile" : "Weekly Requirements",
+      name === "profile" ? "A quick look at this member's activity." : "Your progress for this week."
+    );
+    const identity = "<@" + user.id + ">  ·  " +
+      (link?.roblox_username
+        ? "[" + link.roblox_username + "](https://www.roblox.com/users/" + (link.roblox_user_id || "") + "/profile)"
+        : "Roblox not linked") +
+      "\\n**Rank**  " + rank;
     const avatar = await getRobloxAvatar(link?.roblox_user_id);
     if (avatar) {
       profileCard.addSectionComponents(new SectionBuilder()
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(profileText))
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(identity))
         .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatar).setDescription("Roblox avatar")));
-    } else addCardText(profileCard, profileText);
-    if (name === "profile") {
-      const hist = (store().sessions || []).filter(z => z.guildId === i.guildId && (z.attendees || []).some(v => v.userId === user.id))
-        .sort((p, q) => new Date(q.createdAt) - new Date(p.createdAt)).slice(0, 5);
-      profileCard.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
-      addCardText(profileCard, "**RECENT SESSIONS**\n" + (hist.length
-        ? hist.map(z => { const v = z.attendees.find(k => k.userId === user.id); return "• " + (z.type || "Session") + " — " + Number(v?.minutes || 0) + " min · " + new Date(z.createdAt).toLocaleDateString(); }).join("\n")
-        : "No sessions recorded yet."));
+    } else {
+      addCardText(profileCard, identity);
+    }
+
+    const statsText = "**THIS WEEK**  " + week.minutes + " min  ·  " + week.sessions + " sessions" +
+      "\\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions" +
+      "\\n**WEEKLY GOAL**  " + week.minutes + " / " + minuteGoal + " min  " + (goalDone ? "🟢" : "🔵");
+    addCardText(profileCard, statsText);
+    if (messageGoal > 0) {
+      addCardText(profileCard, "**MESSAGES**  " + messageProgress + " / " + messageGoal + "  " + (messagesDone ? "🟢" : "🔵"));
     }
     return i.reply({ components: [profileCard], flags: v2Flags(name === "requirements"), allowedMentions: { parse: [] } });
   }
