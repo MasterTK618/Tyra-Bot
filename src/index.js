@@ -12,6 +12,7 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
     process.exit(1);
   }
 }
+const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 const commands = [
   new SlashCommandBuilder().setName("session-log").setDescription("Log activity for attendees.")
@@ -21,25 +22,27 @@ const commands = [
   new SlashCommandBuilder().setName("profile").setDescription("View an activity profile.")
     .addUserOption(o => o.setName("user").setDescription("Member to view")),
   new SlashCommandBuilder().setName("requirements").setDescription("Check your weekly activity requirement."),
-  new SlashCommandBuilder().setName("leaderboard").setDescription("View this week's leaderboard.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
-  new SlashCommandBuilder().setName("activityreport").setDescription("Show weekly requirement progress.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("leaderboard").setDescription("View this week's leaderboard."),
+  new SlashCommandBuilder().setName("activityreport").setDescription("Show weekly requirement progress."),
   new SlashCommandBuilder().setName("settings").setDescription("Configure Tyra for this server.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addStringOption(o => o.setName("group_id").setDescription("Roblox group ID"))
     .addChannelOption(o => o.setName("log_channel").setDescription("Activity log channel").addChannelTypes(ChannelType.GuildText))
     .addChannelOption(o => o.setName("leaderboard_channel").setDescription("Leaderboard channel").addChannelTypes(ChannelType.GuildText))
     .addRoleOption(o => o.setName("admin_role").setDescription("Tyra admin role"))
     .addIntegerOption(o => o.setName("weekly_minutes").setDescription("Weekly required minutes").setMinValue(0).setMaxValue(10080)),
   new SlashCommandBuilder().setName("excuse").setDescription("Excuse a member for a date range.")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addUserOption(o => o.setName("user").setDescription("Member to excuse").setRequired(true))
     .addStringOption(o => o.setName("start_date").setDescription("Start date YYYY-MM-DD").setRequired(true))
     .addStringOption(o => o.setName("end_date").setDescription("End date YYYY-MM-DD").setRequired(true))
     .addStringOption(o => o.setName("reason").setDescription("Reason"))
 ].map(c => c.toJSON());
 
+function isOwner(userId) {
+  return Boolean(OWNER_USER_ID) && userId === OWNER_USER_ID;
+}
+function canManage(i) {
+  return isOwner(i.user.id) || Boolean(i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+}
 function weekStartEastern() {
   const now = new Date();
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -84,6 +87,10 @@ async function handle(i) {
   if (!i.guildId) return i.reply({ ephemeral: true, content: "Use Tyra inside a server." });
   const s = getSettings(i.guildId);
   const name = i.commandName;
+  const managementCommands = ["session-log", "leaderboard", "activityreport", "settings", "excuse"];
+  if (managementCommands.includes(name) && !canManage(i)) {
+    return i.reply({ ephemeral: true, content: "You need server Manage Server permission to use this command. Tyra's configured owner can always manage every server." });
+  }
 
   if (name === "settings") {
     const updates = [
@@ -171,10 +178,11 @@ client.on(Events.InteractionCreate, async i => {
 });
 async function start() {
   await connectDatabase();
-  console.log("Neon PostgreSQL storage is ready.");
+  console.log("PostgreSQL storage is ready.");
   const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
   await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
   console.log("Registered " + commands.length + " slash commands.");
+  if (!OWNER_USER_ID) console.warn("OWNER_USER_ID is not set; only members with Manage Server can use management commands.");
   cron.schedule("0 0 * * 1", postLeaderboards, { timezone: "America/New_York" });
   await client.login(process.env.DISCORD_TOKEN);
 }
