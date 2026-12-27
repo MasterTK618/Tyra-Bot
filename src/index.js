@@ -17,7 +17,7 @@ for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
   }
 }
 const OWNER_USER_ID = (process.env.OWNER_USER_ID || "").trim();
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMembers] });
 let unsavedMessageCount = 0;
 let messageSaveInProgress = false;
 const TYRA_COLOR = 0x2878D0;
@@ -122,7 +122,7 @@ function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
     group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
-    admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, weekly_messages: 0, timezone: "America/New_York"
+    admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, weekly_messages: 0, timezone: "America/New_York", bloxlink_key: null, bloxlink_last_sync: null, bloxlink_sync_count: 0, bloxlink_sync_status: "Never synced"
   };
   return d.guilds[guildId];
 }
@@ -383,7 +383,8 @@ function settingsDashboard(guild, s) {
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:channels").setLabel("Channels").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
@@ -419,6 +420,96 @@ function settingsChannels(guild, s) {
     new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
+}
+function settingsBloxlink(s) {
+  const card = panelContainer("BLOXLINK", "Connect Bloxlink to keep each member's Roblox account and group rank up to date.");
+  addCardText(card, "**API key**  " + (s.bloxlink_key ? "Connected" : "Not added") +
+    "\n**Last refresh**  " + (s.bloxlink_last_sync ? new Date(s.bloxlink_last_sync).toLocaleString() : "Never") +
+    "\n**Last result**  " + (s.bloxlink_sync_status || "Never synced") +
+    "\n\nTyra checks server members once a day. You can also refresh it manually.");
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink_key").setLabel(s.bloxlink_key ? "Change API key" : "Add API key").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink_refresh").setLabel("Refresh now").setStyle(ButtonStyle.Success).setDisabled(!s.bloxlink_key)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink_remove").setLabel("Remove API key").setStyle(ButtonStyle.Danger).setDisabled(!s.bloxlink_key),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function bloxlinkKeyModal() {
+  return new ModalBuilder().setCustomId("tyra_settings:modal_bloxlink_key").setTitle("Bloxlink API key").addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("api_key").setLabel("Server API key").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(500).setPlaceholder("Paste your Bloxlink server API key"))
+  );
+}
+async function syncBloxlinkGuild(guild, settings) {
+  if (!settings.bloxlink_key) throw new Error("Add a Bloxlink API key in /settings first.");
+  const members = await guild.members.fetch();
+  let updated = 0, unlinked = 0, failed = 0, checked = 0;
+  const groupId = String(settings.group_id || "");
+  for (const member of members.values()) {
+    if (member.user.bot) continue;
+    checked++;
+    try {
+      const response = await fetch("https://api.blox.link/v4/public/guilds/" + guild.id + "/discord-to-roblox/" + member.id, {
+        headers: { Authorization: settings.bloxlink_key }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 404 || !data.robloxID) {
+        if (response.ok || response.status === 404) {
+          delete store().links[guild.id + ":" + member.id];
+          unlinked++;
+        } else {
+          failed++;
+        }
+      } else if (!response.ok || data.error) {
+        failed++;
+        if (response.status === 401 || response.status === 403) throw new Error("Bloxlink rejected the API key (HTTP " + response.status + ").");
+        if (response.status === 429) throw new Error("Bloxlink rate limit reached. Try again later.");
+      } else {
+        const roblox = data.resolved?.roblox || {};
+        const groups = Array.isArray(roblox.groups) ? roblox.groups : [];
+        let rankName = null, rankNumber = null;
+        if (groupId) {
+          const group = groups.find(x => String(x.group?.id) === groupId) ||
+            (Array.isArray(roblox.groupsv2) ? roblox.groupsv2.map(x => x[groupId]).find(Boolean) : null);
+          if (group?.role) { rankName = group.role.name || null; rankNumber = group.role.rank ?? null; }
+        }
+        store().links[guild.id + ":" + member.id] = {
+          ...(store().links[guild.id + ":" + member.id] || {}),
+          roblox_user_id: String(data.robloxID),
+          roblox_username: roblox.name || roblox.username || null,
+          rank_name: rankName,
+          rank: rankNumber,
+          bloxlink_synced_at: new Date().toISOString()
+        };
+        updated++;
+      }
+    } catch (error) {
+      failed++;
+      if (/rejected the API key|rate limit reached/.test(error.message)) throw error;
+      console.warn("Bloxlink sync failed for member " + member.id + ":", error.message);
+    }
+    if (checked % 40 === 0) await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  settings.bloxlink_last_sync = new Date().toISOString();
+  settings.bloxlink_sync_count = updated;
+  settings.bloxlink_sync_status = checked + " checked · " + updated + " linked · " + unlinked + " unlinked · " + failed + " failed";
+  await save();
+  return { checked, updated, unlinked, failed };
+}
+async function settingsBloxlinkRefresh(i, s) {
+  await i.deferUpdate();
+  try {
+    const result = await syncBloxlinkGuild(i.guild, s);
+    await i.editReply({ components: [settingsBloxlink(s)] });
+    return result;
+  } catch (error) {
+    s.bloxlink_sync_status = "Refresh failed: " + error.message.slice(0, 160);
+    await save().catch(() => {});
+    await i.editReply({ components: [settingsBloxlink(s)] });
+    console.error("Bloxlink refresh failed for " + i.guildId + ":", error);
+  }
 }
 function settingsPermissions(guild, s) {
   const card = panelContainer("COMMAND PERMISSIONS", "Choose a command, then choose the server role allowed to use it. Administrators and users with Manage Server always retain access.");
@@ -467,6 +558,25 @@ async function handleSettingsInteraction(i) {
   if (action === "general") return i.update({ components: [settingsGeneral(i.guild, s)] });
   if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
   if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
+  if (action === "bloxlink") return i.update({ components: [settingsBloxlink(s)] });
+  if (action === "bloxlink_key") return i.showModal(bloxlinkKeyModal());
+  if (action === "modal_bloxlink_key" && i.isModalSubmit()) {
+    const key = i.fields.getTextInputValue("api_key").trim();
+    if (key.length < 8) return i.reply({ components: [makeCard("Invalid API key", "That key looks too short. Check it in the Bloxlink developer portal.")], flags: v2Flags(true) });
+    s.bloxlink_key = key;
+    s.bloxlink_sync_status = "API key saved · not tested yet";
+    await save();
+    return i.reply({ components: [settingsBloxlink(s)], flags: v2Flags(true) });
+  }
+  if (action === "bloxlink_remove") {
+    delete s.bloxlink_key;
+    s.bloxlink_sync_status = "API key removed";
+    await save();
+    return i.update({ components: [settingsBloxlink(s)] });
+  }
+  if (action === "bloxlink_refresh") {
+    return settingsBloxlinkRefresh(i, s);
+  }
   if (action === "edit_general") return i.showModal(generalSettingsModal(s));
   if (action === "modal_general" && i.isModalSubmit()) {
     const groupId = i.fields.getTextInputValue("group_id").trim();
@@ -607,6 +717,20 @@ async function start() {
   console.log("Registered " + registered.length + " GLOBAL slash commands for bot " + botId + ": " + registered.map(x => x.name).join(", "));
   if (!OWNER_USER_ID) console.warn("OWNER_USER_ID is not set; users with Administrator or Manage Server can use management commands.");
   cron.schedule("0 0 * * 1", postLeaderboards, { timezone: "America/New_York" });
+  cron.schedule("0 3 * * *", async () => {
+    for (const [guildId, settings] of Object.entries(store().guilds)) {
+      if (!settings.bloxlink_key) continue;
+      try {
+        const guild = await client.guilds.fetch(guildId);
+        const result = await syncBloxlinkGuild(guild, settings);
+        console.log("Daily Bloxlink refresh for " + guildId + ": " + JSON.stringify(result));
+      } catch (error) {
+        settings.bloxlink_sync_status = "Refresh failed: " + error.message.slice(0, 160);
+        await save().catch(() => {});
+        console.error("Daily Bloxlink refresh failed for " + guildId + ":", error);
+      }
+    }
+  }, { timezone: "America/New_York" });
 }
 start().catch(e => { console.error("Tyra startup failed:", e); process.exit(1); });
 process.on("unhandledRejection", e => console.error("Unhandled rejection:", e));
