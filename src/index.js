@@ -381,14 +381,12 @@ function panelContainer(title, description) {
   return box;
 }
 function settingsDashboard(guild, s) {
-  const card = panelContainer("TYRA  /  SERVER SETTINGS", "Manage **" + guild.name + "** from one place.\nChoose a category below. Changes apply only to this server.");
-  card.addSeparatorComponents(new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true));
-  addCardText(card, "**SERVER OVERVIEW**\nRoblox group: " + (s.group_id || "Not configured") +
-    "\nGame Place ID: " + (s.place_id || "Not configured") +
-    "\nWeekly requirement: " + Number(s.weekly_minutes ?? 60) + " minutes" +
-    "\nActivity logs: " + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
-    "\nWeekly Discord messages: " + (Number(s.weekly_messages || 0) > 0 ? Number(s.weekly_messages) + " messages" : "Disabled") +
-    "\nLeaderboard channel: " + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured"));
+  const card = panelContainer("SERVER SETTINGS", "**" + guild.name + "**");
+  addCardText(card, "**Group**  " + (s.group_id || "Not set") +
+    "\n**Game**  " + (s.place_id || "Not set") +
+    "\n**Weekly goal**  " + Number(s.weekly_minutes ?? 60) + " min" +
+    "\n**Logs**  " + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not set") +
+    "\n**Leaderboard**  " + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not set"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:channels").setLabel("Channels").setStyle(ButtonStyle.Secondary),
@@ -398,7 +396,7 @@ function settingsDashboard(guild, s) {
   return card;
 }
 function settingsGeneral(guild, s) {
-  const card = panelContainer("GENERAL SETTINGS", "Configure the Roblox group, connected game, and weekly activity target.");
+  const card = panelContainer("GENERAL", "Group, game and weekly goals.");
   addCardText(card, "**Roblox group ID**\n" + (s.group_id || "Not set") +
     "\n\n**Game Place ID**\n" + (s.place_id || "Not set") +
     "\n\n**Weekly requirement**\n" + Number(s.weekly_minutes ?? 60) + " minutes" +
@@ -411,7 +409,7 @@ function settingsGeneral(guild, s) {
 }
 function settingsChannels(guild, s) {
   const staffRoles = roleIdList(s.admin_role_ids || s.admin_role_id);
-  const card = panelContainer("CHANNEL SETTINGS", "Choose where Tyra sends activity logs and weekly leaderboards. Multiple staff roles can access private logs.");
+  const card = panelContainer("CHANNELS", "Logs, leaderboard and staff access.");
   addCardText(card, "**Activity logs**\n" + (s.log_channel_id ? "<#" + s.log_channel_id + ">" : "Not configured") +
     "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured") +
     "\n\n**Private log access roles**\n" + (staffRoles.length ? staffRoles.map(id => "<@&" + id + ">").join(", ") : "Not configured"));
@@ -422,7 +420,7 @@ function settingsChannels(guild, s) {
     new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_roles").setPlaceholder("Choose staff roles for private log access").setMinValues(0).setMaxValues(25)
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_roles").setPlaceholder("Select staff roles").setMinValues(0).setMaxValues(25).setDefaultRoles(...staffRoles)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create private log channel").setStyle(ButtonStyle.Primary),
@@ -536,15 +534,17 @@ function settingsPermissions(guild, s) {
   ));
   return card;
 }
-function settingsRolePicker(command) {
+function settingsRolePicker(command, s) {
   const label = COMMAND_LABELS.find(x => x[0] === command)?.[1] || command;
-  const card = panelContainer("SET COMMAND ROLES", "Choose one or more roles that can use **" + label + "**. Members with any selected role are allowed. Admins and Manage Server users are always allowed.");
+  const selected = roleIdList(s.command_roles?.[command]);
+  const card = panelContainer("COMMAND ROLES", "**" + label + "**");
+  addCardText(card, "**Allowed roles**  " + (selected.length ? selected.map(id => "<@&" + id + ">").join(", ") : "Everyone by default"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new RoleSelectMenuBuilder().setCustomId("tyra_settings:role:" + command).setPlaceholder("Select allowed roles (multiple)").setMinValues(0).setMaxValues(25)
+    new RoleSelectMenuBuilder().setCustomId("tyra_settings:role:" + command).setPlaceholder("Select all allowed roles").setMinValues(0).setMaxValues(25).setDefaultRoles(...selected)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("tyra_settings:clear_role:" + command).setLabel("Remove role restriction").setStyle(ButtonStyle.Danger),
-    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Back").setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId("tyra_settings:clear_role:" + command).setLabel("Clear roles").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Done").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
@@ -602,13 +602,13 @@ async function handleSettingsInteraction(i) {
     await save();
     return i.update({ components: [settingsGeneral(i.guild, s)] });
   }
-  if (action === "permission_command" && i.isStringSelectMenu()) return i.update({ components: [settingsRolePicker(i.values[0])] });
+  if (action === "permission_command" && i.isStringSelectMenu()) return i.update({ components: [settingsRolePicker(i.values[0], s)] });
   if (action.startsWith("role:") && i.isRoleSelectMenu()) {
     const command = action.slice(5);
     s.command_roles ||= {};
     s.command_roles[command] = [...i.values];
     await save();
-    return i.update({ components: [settingsPermissions(i.guild, s)] });
+    return i.update({ components: [settingsRolePicker(command, s)] });
   }
   if (action.startsWith("clear_role:")) {
     const command = action.slice(11);
