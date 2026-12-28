@@ -311,7 +311,7 @@ function sessionLoggerCard(draft) {
   ));
   return card;
 }
-async async function handleSessionInteraction(i) {
+async function handleSessionInteraction(i) {
   if (!i.customId?.startsWith("tyra_session:")) return false;
   if (!i.guildId) return true;
   const s = getSettings(i.guildId);
