@@ -414,26 +414,26 @@ function settingsChannels(guild, s) {
     "\n\n**Leaderboard posts**\n" + (s.leaderboard_channel_id ? "<#" + s.leaderboard_channel_id + ">" : "Not configured") +
     "\n\n**Private log access roles**\n" + (staffRoles.length ? staffRoles.map(id => "<@&" + id + ">").join(", ") : "Not configured"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Select activity log channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:log_channel").setPlaceholder("Activity log channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Select leaderboard channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
+    new ChannelSelectMenuBuilder().setCustomId("tyra_settings:leaderboard_channel").setPlaceholder("Leaderboard channel").addChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new RoleSelectMenuBuilder().setCustomId("tyra_settings:admin_roles").setPlaceholder("Select staff roles").setMinValues(0).setMaxValues(25).setDefaultRoles(...staffRoles)
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create private log channel").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:create_logs").setLabel("Create log channel").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
 function settingsBloxlink(s) {
-  const card = panelContainer("BLOXLINK", "Connect Bloxlink to keep each member's Roblox account and group rank up to date.");
+  const card = panelContainer("BLOXLINK", "Roblox account sync.");
   addCardText(card, "**API key**  " + (s.bloxlink_key ? "Connected" : "Not added") +
     "\n**Last refresh**  " + (s.bloxlink_last_sync ? new Date(s.bloxlink_last_sync).toLocaleString() : "Never") +
     "\n**Last result**  " + (s.bloxlink_sync_status || "Never synced") +
-    "\n\nTyra checks server members once a day. You can also refresh it manually.");
+    "\n\nAuto-syncs daily.");
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:bloxlink_key").setLabel(s.bloxlink_key ? "Change API key" : "Add API key").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:bloxlink_refresh").setLabel("Refresh now").setStyle(ButtonStyle.Success).setDisabled(!s.bloxlink_key)
@@ -518,18 +518,18 @@ async function settingsBloxlinkRefresh(i, s) {
   }
 }
 function settingsPermissions(guild, s) {
-  const card = panelContainer("COMMAND PERMISSIONS", "Choose a command, then choose the server role allowed to use it. Administrators and users with Manage Server always retain access.");
+  const card = panelContainer("PERMISSIONS", "Choose a command and its allowed roles.");
   const lines = COMMAND_LABELS.map(([cmd,label]) => {
     const roles = roleIdList(s.command_roles?.[cmd]);
     return "**" + label + "**  " + (roles.length ? roles.map(id => "<@&" + id + ">").join(", ") : "Default access");
   }).join("\n");
   addCardText(card, lines);
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new StringSelectMenuBuilder().setCustomId("tyra_settings:permission_command").setPlaceholder("Choose a command to configure")
+    new StringSelectMenuBuilder().setCustomId("tyra_settings:permission_command").setPlaceholder("Choose a command")
       .addOptions(COMMAND_LABELS.map(([value,label]) => ({ label, value })))
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("tyra_settings:clear_permissions").setLabel("Reset all command roles").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId("tyra_settings:clear_permissions").setLabel("Clear all roles").setStyle(ButtonStyle.Danger),
     new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
