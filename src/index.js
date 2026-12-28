@@ -8,6 +8,8 @@ const {
   UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle
 } = require("discord.js");
 const cron = require("node-cron");
+const http = require("node:http");
+const crypto = require("node:crypto");
 const { connectDatabase, store, save, closeDatabase } = require("./database");
 
 for (const key of ["DISCORD_TOKEN", "CLIENT_ID"]) {
@@ -22,6 +24,7 @@ let unsavedMessageCount = 0;
 let messageSaveInProgress = false;
 const TYRA_COLOR = 0x2878D0;
 const TYRA_DARK_BLUE = 0x174A7E;
+const ROBLOX_API_PORT = Number(process.env.PORT || process.env.SERVER_PORT || 9577);
 function makeCard(title, description, accent = TYRA_COLOR) {
   const card = new ContainerBuilder().setAccentColor(accent);
   card.addTextDisplayComponents(new TextDisplayBuilder().setContent("# " + title));
@@ -391,7 +394,8 @@ function settingsDashboard(guild, s) {
     new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:channels").setLabel("Channels").setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink").setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("tyra_settings:roblox").setLabel("Roblox Game").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
@@ -442,6 +446,14 @@ function settingsBloxlink(s) {
     new ButtonBuilder().setCustomId("tyra_settings:bloxlink_remove").setLabel("Remove API key").setStyle(ButtonStyle.Danger).setDisabled(!s.bloxlink_key),
     new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
+  return card;
+}
+function settingsRoblox(s) {
+  const roles = roleIdList(s.activity_role_ids);
+  const card = panelContainer("ROBLOX GAME", "One game key for this Discord server.");
+  addCardText(card, "**Place ID**  " + (s.place_id || "Not set") + "\n**Staff roles**  " + (roles.length ? roles.map(id => "<@&" + id + ">").join(", ") : "Not set") + "\n**Game key**  " + (s.roblox_api_secret_hash ? "Generated" : "Not generated"));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId("tyra_settings:activity_roles").setPlaceholder("Select staff roles to track").setMinValues(0).setMaxValues(25).setDefaultRoles(...roles)));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)));
   return card;
 }
 function bloxlinkKeyModal() {
@@ -567,6 +579,14 @@ async function handleSettingsInteraction(i) {
   if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
   if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
   if (action === "bloxlink") return i.update({ components: [settingsBloxlink(s)] });
+  if (action === "roblox") return i.update({ components: [settingsRoblox(s)] });
+  if (action === "game_key") {
+    const secret = crypto.randomBytes(32).toString("base64url");
+    s.roblox_api_secret_hash = crypto.createHash("sha256").update(secret).digest("hex");
+    await save();
+    return i.reply({ components: [makeCard("Game Key Generated", "Copy this into Roblox Creator Hub as a Secret named TYRA_GAME_KEY. It is only shown once.\n\n" + secret + "\n\nEndpoint: http://tyra.wispbyte.org:9577/api/roblox/activity")], flags: v2Flags(true) });
+  }
+  if (action === "activity_roles" && i.isRoleSelectMenu()) { s.activity_role_ids = [...i.values]; await save(); return i.update({ components: [settingsRoblox(s)] }); }
   if (action === "bloxlink_key") return i.showModal(bloxlinkKeyModal());
   if (action === "modal_bloxlink_key" && i.isModalSubmit()) {
     const key = i.fields.getTextInputValue("api_key").trim();
@@ -666,6 +686,42 @@ async function handleSettingsInteraction(i) {
   }
 }
 
+async function findStaffDiscordMember(guildId, robloxUserId) {
+  const entry = Object.entries(store().links || {}).find(([key, link]) => key.startsWith(guildId + ":") && String(link.roblox_user_id || "") === String(robloxUserId));
+  if (!entry) return null;
+  const discordUserId = entry[0].slice(guildId.length + 1);
+  const allowed = roleIdList(getSettings(guildId).activity_role_ids);
+  if (!allowed.length) return null;
+  const guild = await client.guilds.fetch(guildId).catch(() => null);
+  const member = guild ? await guild.members.fetch(discordUserId).catch(() => null) : null;
+  if (!member || !allowed.some(id => member.roles.cache.has(id))) return null;
+  return { discordUserId };
+}
+function apiJson(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
+async function handleRobloxHttp(req, res) {
+  const url = new URL(req.url, "http://localhost");
+  if (req.method === "GET" && url.pathname === "/health") return apiJson(res, 200, { ok: true, service: "tyra" });
+  if (req.method !== "POST" || url.pathname !== "/api/roblox/activity") return apiJson(res, 404, { error: "not_found" });
+  let raw = ""; for await (const chunk of req) { raw += chunk; if (raw.length > 8192) return apiJson(res, 413, { error: "payload_too_large" }); }
+  let body; try { body = JSON.parse(raw || "{}"); } catch { return apiJson(res, 400, { error: "invalid_json" }); }
+  const key = req.headers["x-tyra-key"]; if (typeof key !== "string" || key.length < 32) return apiJson(res, 401, { error: "unauthorized" });
+  const hash = crypto.createHash("sha256").update(key).digest("hex");
+  const match = Object.entries(store().guilds || {}).find(([, cfg]) => { const saved = cfg.roblox_api_secret_hash; return typeof saved === "string" && /^[a-f0-9]{64}$/i.test(saved) && crypto.timingSafeEqual(Buffer.from(saved, "hex"), Buffer.from(hash, "hex")); });
+  if (!match) return apiJson(res, 401, { error: "invalid_game_key" });
+  const [guildId, settings] = match;
+  if (settings.place_id && String(body.placeId || "") !== String(settings.place_id)) return apiJson(res, 403, { error: "wrong_place" });
+  const robloxUserId = String(body.robloxUserId || ""); if (!/^\\d{1,20}$/.test(robloxUserId)) return apiJson(res, 400, { error: "invalid_roblox_user_id" });
+  const staff = await findStaffDiscordMember(guildId, robloxUserId); if (!staff) return apiJson(res, 200, { ok: true, eligible: false });
+  if (body.action === "check") return apiJson(res, 200, { ok: true, eligible: true });
+  if (body.action !== "heartbeat") return apiJson(res, 400, { error: "invalid_action" });
+  const seconds = Number(body.seconds); if (!Number.isInteger(seconds) || seconds < 1 || seconds > 90) return apiJson(res, 400, { error: "seconds_must_be_1_to_90" });
+  store().sessions.push({ id: store().nextSessionId++, guildId, type: "roblox", createdAt: new Date().toISOString(), attendees: [{ userId: staff.discordUserId, minutes: seconds / 60, sessions: 0 }] });
+  await save(); return apiJson(res, 200, { ok: true, eligible: true, recordedSeconds: seconds });
+}
+function startRobloxApi() {
+  const server = http.createServer((req, res) => { handleRobloxHttp(req, res).catch(error => { console.error("Roblox API error:", error); if (!res.headersSent) apiJson(res, 500, { error: "internal_error" }); else res.destroy(); }); });
+  server.listen(ROBLOX_API_PORT, "0.0.0.0", () => console.log("Tyra Roblox API listening on 0.0.0.0:" + ROBLOX_API_PORT));
+}
 async function postLeaderboards() {
   for (const [guildId, settings] of Object.entries(store().guilds)) {
     if (!settings.leaderboard_channel_id) continue;
@@ -715,6 +771,7 @@ client.on(Events.InteractionCreate, async i => {
 async function start() {
   await connectDatabase();
   console.log("PostgreSQL storage is ready.");
+  startRobloxApi();
   await client.login(process.env.DISCORD_TOKEN);
   const botId = client.user.id;
   if (process.env.CLIENT_ID !== botId) {
