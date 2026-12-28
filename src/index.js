@@ -459,6 +459,78 @@ function settingsBloxlink(s) {
   ));
   return card;
 }
+function buildRobloxServerScript() {
+  return `-- TYRA Roblox Activity Tracker
+-- Place this Script in ServerScriptService.
+-- Enable HTTP Requests in Game Settings > Security.
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+
+local API_URL = "https://YOUR-HTTPS-HOST/api/roblox/activity"
+local GAME_KEY = HttpService:GetSecret("TYRA_GAME_KEY")
+local HEARTBEAT_SECONDS = 60
+local active = {}
+
+local function send(action, player, seconds)
+  local body = {
+    action = action,
+    robloxUserId = tostring(player.UserId),
+    placeId = tostring(game.PlaceId),
+    seconds = seconds,
+  }
+  local ok, response = pcall(function()
+    return HttpService:RequestAsync({
+      Url = API_URL,
+      Method = "POST",
+      Headers = {
+        ["x-api-key"] = GAME_KEY,
+        ["Content-Type"] = "application/json",
+      },
+      Body = HttpService:JSONEncode(body),
+    })
+  end)
+  if not ok or not response.Success then
+    warn("[Tyra] Activity request failed:", ok and response.StatusCode or response)
+    return nil
+  end
+  local decoded, data = pcall(HttpService.JSONDecode, HttpService, response.Body)
+  return decoded and data or nil
+end
+
+local function track(player)
+  local result = send("check", player)
+  if not result or result.eligible ~= true or player.Parent ~= Players then return end
+  active[player.UserId] = os.clock()
+  print("[Tyra] Tracking:", player.Name)
+  task.spawn(function()
+    while player.Parent == Players and active[player.UserId] do
+      task.wait(HEARTBEAT_SECONDS)
+      if player.Parent ~= Players or not active[player.UserId] then break end
+      local elapsed = math.clamp(math.floor(os.clock() - active[player.UserId]), 1, 90)
+      local saved = send("heartbeat", player, elapsed)
+      if saved and saved.eligible then
+        active[player.UserId] = os.clock()
+      else
+        active[player.UserId] = nil
+        break
+      end
+    end
+  end)
+end
+
+Players.PlayerAdded:Connect(track)
+Players.PlayerRemoving:Connect(function(player)
+  local started = active[player.UserId]
+  active[player.UserId] = nil
+  if started then
+    local elapsed = math.floor(os.clock() - started)
+    if elapsed > 0 then send("heartbeat", player, math.clamp(elapsed, 1, 90)) end
+  end
+end)
+for _, player in ipairs(Players:GetPlayers()) do task.spawn(track, player) end
+`;
+}
 function settingsRoblox(s) {
   const roles = roleIdList(s.activity_role_ids);
   const card = panelContainer("ROBLOX GAME", "One game key for this Discord server.");
@@ -466,7 +538,7 @@ function settingsRoblox(s) {
   card.addActionRowComponents(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId("tyra_settings:activity_roles").setPlaceholder("Select staff roles to track").setMinValues(0).setMaxValues(25).setDefaultRoles(...roles)));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setLabel("Open server script").setStyle(ButtonStyle.Link).setURL("https://github.com/MasterTK618/Tyra-Bot/blob/main/roblox/TyraActivity.server.lua"),
+    new ButtonBuilder().setCustomId("tyra_settings:generate_script").setLabel("Generate script").setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
@@ -596,6 +668,10 @@ async function handleSettingsInteraction(i) {
   if (action === "developer") return i.update({ components: [settingsDeveloper(s)] });
   if (action === "bloxlink") return i.update({ components: [settingsBloxlink(s)] });
   if (action === "roblox") return i.update({ components: [settingsRoblox(s)] });
+  if (action === "generate_script") {
+    const script = buildRobloxServerScript();
+    return i.reply({ components: [makeCard("Roblox Server Script", "Copy the full script below into a Script in ServerScriptService. Replace the HTTPS endpoint when your secure API address is ready.\n\n```lua\n" + script + "\n```\n\nAdd your game key in Roblox Creator Hub as TYRA_GAME_KEY and enable HTTP Requests.")], flags: v2Flags(true), allowedMentions: { parse: [] } });
+  }
   if (action === "game_key") {
     const secret = crypto.randomBytes(32).toString("base64url");
     s.roblox_api_secret_hash = crypto.createHash("sha256").update(secret).digest("hex");
