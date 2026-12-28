@@ -394,8 +394,19 @@ function settingsDashboard(guild, s) {
     new ButtonBuilder().setCustomId("tyra_settings:general").setLabel("General").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:channels").setLabel("Channels").setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("tyra_settings:roblox").setLabel("Roblox Game").setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Developer").setStyle(ButtonStyle.Secondary)
+  ));
+  return card;
+}
+function settingsDeveloper(s) {
+  const card = panelContainer("DEVELOPER", "Integrations, API keys and Roblox scripts.");
+  addCardText(card, "**Bloxlink**  " + (s.bloxlink_key ? "API key connected" : "API key not added") +
+    "\n**Roblox activity**  " + (s.roblox_api_secret_hash ? "Game key generated" : "Game key not generated") +
+    "\n**Staff roles**  " + roleIdList(s.activity_role_ids).length + " selected");
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink API").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId("tyra_settings:roblox").setLabel("Roblox scripts").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
@@ -444,7 +455,7 @@ function settingsBloxlink(s) {
   ));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:bloxlink_remove").setLabel("Remove API key").setStyle(ButtonStyle.Danger).setDisabled(!s.bloxlink_key),
-    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+    new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
 }
@@ -453,7 +464,11 @@ function settingsRoblox(s) {
   const card = panelContainer("ROBLOX GAME", "One game key for this Discord server.");
   addCardText(card, "**Place ID**  " + (s.place_id || "Not set") + "\n**Staff roles**  " + (roles.length ? roles.map(id => "<@&" + id + ">").join(", ") : "Not set") + "\n**Game key**  " + (s.roblox_api_secret_hash ? "Generated" : "Not generated"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId("tyra_settings:activity_roles").setPlaceholder("Select staff roles to track").setMinValues(0).setMaxValues(25).setDefaultRoles(...roles)));
-  card.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setLabel("Open server script").setStyle(ButtonStyle.Link).setURL("https://github.com/MasterTK618/Tyra-Bot/blob/main/roblox/TyraActivity.server.lua"),
+    new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
   return card;
 }
 function bloxlinkKeyModal() {
@@ -578,13 +593,14 @@ async function handleSettingsInteraction(i) {
   if (action === "general") return i.update({ components: [settingsGeneral(i.guild, s)] });
   if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
   if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
+  if (action === "developer") return i.update({ components: [settingsDeveloper(s)] });
   if (action === "bloxlink") return i.update({ components: [settingsBloxlink(s)] });
   if (action === "roblox") return i.update({ components: [settingsRoblox(s)] });
   if (action === "game_key") {
     const secret = crypto.randomBytes(32).toString("base64url");
     s.roblox_api_secret_hash = crypto.createHash("sha256").update(secret).digest("hex");
     await save();
-    return i.reply({ components: [makeCard("Game Key Generated", "Copy this into Roblox Creator Hub as a Secret named TYRA_GAME_KEY. It is only shown once.\n\n" + secret + "\n\nEndpoint: http://tyra.wispbyte.org:9577/api/roblox/activity")], flags: v2Flags(true) });
+    return i.reply({ components: [makeCard("Game Key Generated", "Copy this into Roblox Creator Hub as a Secret named TYRA_GAME_KEY. It is only shown once.\n\n" + secret + "\n\nEndpoint: HTTPS address not configured yet. Do not paste the current HTTP address into Roblox; Roblox requires HTTPS.")], flags: v2Flags(true) });
   }
   if (action === "activity_roles" && i.isRoleSelectMenu()) { s.activity_role_ids = [...i.values]; await save(); return i.update({ components: [settingsRoblox(s)] }); }
   if (action === "bloxlink_key") return i.showModal(bloxlinkKeyModal());
