@@ -704,7 +704,7 @@ async function handleRobloxHttp(req, res) {
   if (req.method !== "POST" || url.pathname !== "/api/roblox/activity") return apiJson(res, 404, { error: "not_found" });
   let raw = ""; for await (const chunk of req) { raw += chunk; if (raw.length > 8192) return apiJson(res, 413, { error: "payload_too_large" }); }
   let body; try { body = JSON.parse(raw || "{}"); } catch { return apiJson(res, 400, { error: "invalid_json" }); }
-  const key = req.headers["x-tyra-key"]; if (typeof key !== "string" || key.length < 32) return apiJson(res, 401, { error: "unauthorized" });
+  const key = req.headers["x-api-key"]; if (typeof key !== "string" || key.length < 32) return apiJson(res, 401, { error: "unauthorized" });
   const hash = crypto.createHash("sha256").update(key).digest("hex");
   const match = Object.entries(store().guilds || {}).find(([, cfg]) => { const saved = cfg.roblox_api_secret_hash; return typeof saved === "string" && /^[a-f0-9]{64}$/i.test(saved) && crypto.timingSafeEqual(Buffer.from(saved, "hex"), Buffer.from(hash, "hex")); });
   if (!match) return apiJson(res, 401, { error: "invalid_game_key" });
