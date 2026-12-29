@@ -556,7 +556,7 @@ function settingsRoblox(s, groupRoles = []) {
   return card;
 }
 async function fetchRobloxGroupRoles(groupId) {
-  if (!/^\\d+$/.test(String(groupId || ""))) throw new Error("Add a valid Roblox group ID in General settings first.");
+  if (!/^\d+$/.test(String(groupId || ""))) throw new Error("Add a valid Roblox group ID in General settings first.");
   const response = await fetch("https://groups.roblox.com/v1/groups/" + encodeURIComponent(groupId) + "/roles");
   if (!response.ok) throw new Error("Roblox could not load this group's ranks (HTTP " + response.status + ").");
   const data = await response.json();
