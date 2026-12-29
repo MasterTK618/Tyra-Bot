@@ -258,20 +258,34 @@ async function handle(i) {
   }
 
   if (name === "leaderboard" || name === "activityreport") {
-    const rows = weeklyRows(i.guildId).slice(0, name === "leaderboard" ? 10 : undefined);
-    if (!rows.length) return replyCard(i, "Weekly Activity", "No activity has been logged this week yet.");
+    const allRows = weeklyRows(i.guildId);
+    if (!allRows.length) return replyCard(i, "Weekly Activity", "No activity has been logged this week yet.");
+    const rows = allRows.slice(0, name === "leaderboard" ? 10 : undefined);
     const required = Number(s.weekly_minutes ?? 60);
     const messageRequired = Number(s.weekly_messages || 0);
-    const body = rows.map((r, n) => {
+    const formatRow = (r, n, report = false) => {
       const passed = r.minutes >= required && (messageRequired <= 0 || r.messages >= messageRequired);
-      return (name === "leaderboard" ? (n + 1) + ". " : (passed ? "🟢 " : "🔴 ")) +
+      return (report ? (passed ? "🟢 " : "🔴 ") : (n + 1) + ". ") +
         "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" +
         (messageRequired > 0 ? ", " + r.messages + " messages" : "") +
-        (name === "activityreport" ? " / " + required + " min" + (messageRequired > 0 ? " · " + messageRequired + " messages" : "") : "");
-    }).join("\n");
+        (report ? " / " + required + " min" + (messageRequired > 0 ? " · " + messageRequired + " messages" : "") : "");
+    };
     const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
       "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
-    addCardText(board, body);
+    if (name === "leaderboard" && Array.isArray(s.teams) && s.teams.length) {
+      const assigned = new Set();
+      for (const team of s.teams) {
+        const teamIds = new Set(team.member_ids || []);
+        const teamRows = rows.filter(r => teamIds.has(r.userId));
+        for (const r of teamRows) assigned.add(r.userId);
+        addCardText(board, "**" + team.name.toUpperCase() + "**" +
+          (teamRows.length ? "\n" + teamRows.map((r, n) => formatRow(r, n)).join("\n") : "\nNo activity this week."));
+      }
+      const unassigned = rows.filter(r => !assigned.has(r.userId));
+      if (unassigned.length) addCardText(board, "**UNASSIGNED**\n" + unassigned.map((r, n) => formatRow(r, n)).join("\n"));
+    } else {
+      addCardText(board, rows.map((r, n) => formatRow(r, n, name === "activityreport")).join("\n"));
+    }
     return i.reply({ components: [board], flags: v2Flags(false), allowedMentions: { parse: [] } });
   }
 
