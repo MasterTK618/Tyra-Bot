@@ -402,7 +402,7 @@ function settingsDeveloper(s) {
   const card = panelContainer("DEVELOPER", "Integrations, API keys and Roblox scripts.");
   addCardText(card, "**Bloxlink**  " + (s.bloxlink_key ? "API key connected" : "API key not added") +
     "\n**Roblox activity**  " + (s.roblox_api_secret_hash ? "Game key generated" : "Game key not generated") +
-    "\n**Staff roles**  " + roleIdList(s.activity_role_ids).length + " selected");
+    "\n**Minimum Roblox rank**  " + (s.min_group_rank_name ? s.min_group_rank_name + " and above" : "Not set"));
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:bloxlink").setLabel("Bloxlink API").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("tyra_settings:roblox").setLabel("Roblox scripts").setStyle(ButtonStyle.Secondary),
@@ -607,6 +607,7 @@ async function syncBloxlinkGuild(guild, settings) {
           roblox_username: roblox.name || roblox.username || null,
           rank_name: rankName,
           rank: rankNumber,
+          rank_group_id: groupId || null,
           bloxlink_synced_at: new Date().toISOString()
         };
         updated++;
@@ -750,7 +751,12 @@ async function handleSettingsInteraction(i) {
     if (placeId && !/^\d+$/.test(placeId)) return i.reply({ components: [makeCard("Invalid Place ID", "Enter a numeric Roblox Place ID.")], flags: v2Flags(true) });
     if (!Number.isInteger(weekly) || weekly < 0 || weekly > 10080) return i.reply({ components: [makeCard("Invalid Requirement", "Weekly minutes must be between 0 and 10,080.")], flags: v2Flags(true) });
     if (!Number.isInteger(weeklyMessages) || weeklyMessages < 0 || weeklyMessages > 100000) return i.reply({ components: [makeCard("Invalid Message Requirement", "Weekly messages must be between 0 and 100,000. Use 0 to disable message tracking.")], flags: v2Flags(true) });
-    if (groupId) s.group_id = groupId;
+    if (groupId && groupId !== String(s.group_id || "")) {
+      s.group_id = groupId;
+      s.min_group_rank = null;
+      s.min_group_rank_name = null;
+      delete s.activity_role_ids;
+    }
     if (placeId) s.place_id = placeId;
     s.weekly_minutes = weekly;
     s.weekly_messages = weeklyMessages;
@@ -828,6 +834,7 @@ async function findStaffDiscordMember(guildId, robloxUserId) {
   const minimumRank = Number(settings.min_group_rank);
   if (settings.min_group_rank === null || settings.min_group_rank === undefined || !Number.isInteger(minimumRank)) return null;
   const link = entry[1];
+  if (String(link.rank_group_id || "") !== String(settings.group_id || "")) return null;
   const memberRank = Number(link.rank);
   if (!Number.isInteger(memberRank) || memberRank < minimumRank) return null;
   return { discordUserId: entry[0].slice(guildId.length + 1) };
