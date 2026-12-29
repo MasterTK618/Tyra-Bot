@@ -280,7 +280,7 @@ async function handle(i) {
     };
     const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
       "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
-    if (name === "leaderboard" && Array.isArray(s.teams) && s.teams.length) {
+    if (Array.isArray(s.teams) && s.teams.length) {
       const assigned = new Set();
       for (const team of s.teams) {
         const teamIds = new Set(team.member_ids || []);
@@ -290,7 +290,7 @@ async function handle(i) {
           (teamRows.length ? "\n" + teamRows.map((r, n) => formatRow(r, n, name === "activityreport", team)).join("\n") : "\nNo activity this week."));
       }
       const unassigned = rows.filter(r => !assigned.has(r.userId)).slice(0, 10);
-      if (unassigned.length) addCardText(board, "**UNASSIGNED**\n" + unassigned.map((r, n) => formatRow(r, n)).join("\n"));
+      if (unassigned.length) addCardText(board, "**UNASSIGNED**\n" + unassigned.map((r, n) => formatRow(r, n, name === "activityreport")).join("\n"));
     } else {
       const displayRows = name === "leaderboard" ? rows.slice(0, 10) : rows;
       addCardText(board, displayRows.map((r, n) => formatRow(r, n, name === "activityreport")).join("\n"));
