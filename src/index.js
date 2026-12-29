@@ -220,6 +220,8 @@ async function handle(i) {
     const life = statsFor(i.guildId, user.id);
     const link = store().links[i.guildId + ":" + user.id];
     const rank = link?.rank_name || link?.rank || "Not synced";
+    const teams = Array.isArray(s.teams) ? s.teams : [];
+    const memberTeam = teams.find(team => (team.member_ids || []).includes(user.id));
     const messageGoal = Number(s.weekly_messages || 0);
     const messageProgress = messagesThisWeek(i.guildId, user.id);
     const minuteGoal = Number(s.weekly_minutes ?? 60);
@@ -244,6 +246,7 @@ async function handle(i) {
       addCardText(profileCard, identity);
     }
 
+    if (memberTeam) addCardText(profileCard, "**TEAM**  " + memberTeam.name);
     const statsText = "**THIS WEEK**  " + week.minutes + " min  ·  " + week.sessions + " sessions" +
       "\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions" +
       "\n**WEEKLY GOAL**  " + week.minutes + " / " + minuteGoal + " min  " + (goalDone ? "🟢" : "🔵");
@@ -396,7 +399,46 @@ function settingsDashboard(guild, s) {
     new ButtonBuilder().setCustomId("tyra_settings:permissions").setLabel("Permissions").setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Developer").setStyle(ButtonStyle.Secondary)
   ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:teams").setLabel("Teams").setStyle(ButtonStyle.Success)
+  ));
   return card;
+}
+function settingsTeams(s, selectedTeamId = null) {
+  s.teams ||= [];
+  const selected = s.teams.find(team => team.id === selectedTeamId) || null;
+  const card = panelContainer("ACTIVITY TEAMS", "Create teams and assign members to organize their activity profiles.");
+  addCardText(card, s.teams.length
+    ? s.teams.map(team => "**" + team.name + "**  ·  " + (team.member_ids || []).length + " members").join("\n")
+    : "No teams created yet.");
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("tyra_settings:team_create").setLabel("Create team").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("tyra_settings:home").setLabel("Back").setStyle(ButtonStyle.Secondary)
+  ));
+  if (s.teams.length) {
+    card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder().setCustomId("tyra_settings:team_select").setPlaceholder("Choose a team to manage")
+        .addOptions(s.teams.slice(0, 25).map(team => ({ label: team.name.slice(0, 100), value: team.id, description: (team.member_ids || []).length + " members", default: selected?.id === team.id })))
+    ));
+  }
+  if (selected) {
+    const members = (selected.member_ids || []).map(id => "<@" + id + ">").join(", ");
+    addCardText(card, "**Selected team: " + selected.name + "**\n" + (members || "No members assigned.") +
+      "\n\nSelect members below to add them. Members are assigned to one team at a time.");
+    card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder().setCustomId("tyra_settings:team_members:" + selected.id).setPlaceholder("Add members to " + selected.name).setMinValues(1).setMaxValues(25)
+    ));
+    card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId("tyra_settings:team_delete:" + selected.id).setLabel("Delete team").setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId("tyra_settings:teams").setLabel("Done").setStyle(ButtonStyle.Secondary)
+    ));
+  }
+  return card;
+}
+function teamCreateModal() {
+  return new ModalBuilder().setCustomId("tyra_settings:modal_team_create").setTitle("Create activity team").addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("team_name").setLabel("Team name").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40).setPlaceholder("e.g. Management"))
+  );
 }
 function settingsDeveloper(s) {
   const card = panelContainer("DEVELOPER", "Integrations, API keys and Roblox scripts.");
@@ -688,6 +730,37 @@ async function handleSettingsInteraction(i) {
   if (action === "channels") return i.update({ components: [settingsChannels(i.guild, s)] });
   if (action === "permissions") return i.update({ components: [settingsPermissions(i.guild, s)] });
   if (action === "developer") return i.update({ components: [settingsDeveloper(s)] });
+  if (action === "teams") return i.update({ components: [settingsTeams(s)] });
+  if (action === "team_create") return i.showModal(teamCreateModal());
+  if (action === "modal_team_create" && i.isModalSubmit()) {
+    const name = i.fields.getTextInputValue("team_name").trim();
+    if (!name) return i.reply({ components: [makeCard("Invalid team name", "Enter a team name.")], flags: v2Flags(true) });
+    s.teams ||= [];
+    if (s.teams.some(team => team.name.toLowerCase() === name.toLowerCase())) {
+      return i.reply({ components: [makeCard("Team already exists", "Choose a different name.")], flags: v2Flags(true) });
+    }
+    if (s.teams.length >= 25) return i.reply({ components: [makeCard("Team limit reached", "A server can have up to 25 teams right now.")], flags: v2Flags(true) });
+    const team = { id: crypto.randomUUID(), name, member_ids: [] };
+    s.teams.push(team);
+    await save();
+    return i.update({ components: [settingsTeams(s, team.id)] });
+  }
+  if (action === "team_select" && i.isStringSelectMenu()) return i.update({ components: [settingsTeams(s, i.values[0])] });
+  if (action.startsWith("team_members:") && i.isUserSelectMenu()) {
+    const teamId = action.slice("team_members:".length);
+    const team = (s.teams || []).find(item => item.id === teamId);
+    if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
+    for (const other of s.teams) if (other.id !== teamId) other.member_ids = (other.member_ids || []).filter(id => !i.values.includes(id));
+    team.member_ids = [...new Set([...(team.member_ids || []), ...i.values])];
+    await save();
+    return i.update({ components: [settingsTeams(s, teamId)] });
+  }
+  if (action.startsWith("team_delete:")) {
+    const teamId = action.slice("team_delete:".length);
+    s.teams = (s.teams || []).filter(team => team.id !== teamId);
+    await save();
+    return i.update({ components: [settingsTeams(s)] });
+  }
   if (action === "bloxlink") return i.update({ components: [settingsBloxlink(s)] });
   if (action === "roblox") return i.update({ components: [settingsRoblox(s)] });
   if (action === "generate_script") {
