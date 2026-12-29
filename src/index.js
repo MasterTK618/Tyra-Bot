@@ -429,6 +429,9 @@ function settingsTeams(s, selectedTeamId = null) {
       new UserSelectMenuBuilder().setCustomId("tyra_settings:team_members:" + selected.id).setPlaceholder("Add members to " + selected.name).setMinValues(1).setMaxValues(25)
     ));
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder().setCustomId("tyra_settings:team_remove_members:" + selected.id).setPlaceholder("Remove members from " + selected.name).setMinValues(1).setMaxValues(25)
+    ));
+    card.addActionRowComponents(new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId("tyra_settings:team_delete:" + selected.id).setLabel("Delete team").setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId("tyra_settings:teams").setLabel("Done").setStyle(ButtonStyle.Secondary)
     ));
@@ -755,6 +758,14 @@ async function handleSettingsInteraction(i) {
     await save();
     return i.update({ components: [settingsTeams(s, teamId)] });
   }
+  if (action.startsWith("team_remove_members:") && i.isUserSelectMenu()) {
+    const teamId = action.slice("team_remove_members:".length);
+    const team = (s.teams || []).find(item => item.id === teamId);
+    if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
+    team.member_ids = (team.member_ids || []).filter(id => !i.values.includes(id));
+    await save();
+    return i.update({ components: [settingsTeams(s, teamId)] });
+  }
   if (action.startsWith("team_delete:")) {
     const teamId = action.slice("team_delete:".length);
     s.teams = (s.teams || []).filter(team => team.id !== teamId);
@@ -973,7 +984,7 @@ client.on(Events.InteractionCreate, async i => {
     if (i.isButton() || i.isStringSelectMenu() || i.isUserSelectMenu()) {
       if (await handleSessionInteraction(i)) return;
     }
-    if (i.isButton() || i.isStringSelectMenu() || i.isRoleSelectMenu() || i.isChannelSelectMenu() || i.isModalSubmit()) {
+    if (i.isButton() || i.isStringSelectMenu() || i.isUserSelectMenu() || i.isRoleSelectMenu() || i.isChannelSelectMenu() || i.isModalSubmit()) {
       return await handleSettingsInteraction(i);
     }
   } catch (e) {
