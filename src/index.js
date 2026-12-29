@@ -124,7 +124,7 @@ function weekStartEastern() {
 function getSettings(guildId) {
   const d = store();
   d.guilds[guildId] ||= {
-    group_id: null, place_id: null, log_channel_id: null, leaderboard_channel_id: null,
+    group_id: null, place_id: null, min_group_rank: null, min_group_rank_name: null, log_channel_id: null, leaderboard_channel_id: null,
     admin_role_ids: [], admin_role_id: null, command_roles: {}, weekly_minutes: 60, weekly_messages: 0, timezone: "America/New_York", bloxlink_key: null, bloxlink_last_sync: null, bloxlink_sync_count: 0, bloxlink_sync_status: "Never synced"
   };
   return d.guilds[guildId];
@@ -531,17 +531,38 @@ end)
 for _, player in ipairs(Players:GetPlayers()) do task.spawn(track, player) end
 `;
 }
-function settingsRoblox(s) {
-  const roles = roleIdList(s.activity_role_ids);
-  const card = panelContainer("ROBLOX GAME", "One game key for this Discord server.");
-  addCardText(card, "**Place ID**  " + (s.place_id || "Not set") + "\n**Staff roles**  " + (roles.length ? roles.map(id => "<@&" + id + ">").join(", ") : "Not set") + "\n**Game key**  " + (s.roblox_api_secret_hash ? "Generated" : "Not generated"));
-  card.addActionRowComponents(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId("tyra_settings:activity_roles").setPlaceholder("Select staff roles to track").setMinValues(0).setMaxValues(25).setDefaultRoles(...roles)));
+function settingsRoblox(s, groupRoles = []) {
+  const rankSet = Number.isInteger(Number(s.min_group_rank)) && s.min_group_rank !== null && s.min_group_rank !== undefined;
+  const rankText = rankSet ? (s.min_group_rank_name || ("Rank " + s.min_group_rank)) + " (rank " + s.min_group_rank + ") and above" : "Not selected";
+  const card = panelContainer("ROBLOX GAME", "Track staff by their Roblox group rank.");
+  addCardText(card, "**Group**  " + (s.group_id || "Set a group ID in General") +
+    "\n**Minimum rank**  " + rankText +
+    "\n**Place ID**  " + (s.place_id || "Not set") +
+    "\n**Game key**  " + (s.roblox_api_secret_hash ? "Generated" : "Not generated"));
+  if (groupRoles.length) {
+    card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder().setCustomId("tyra_settings:minimum_group_rank").setPlaceholder("Choose minimum group rank")
+        .addOptions(groupRoles.slice(0, 25).map(role => ({ label: (role.name + " · rank " + role.rank).slice(0, 100), value: String(role.rank), description: ("Track this rank and all higher ranks").slice(0, 100), default: rankSet && Number(s.min_group_rank) === Number(role.rank) })))
+    ));
+  }
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId("tyra_settings:generate_script").setLabel("Generate script").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("tyra_settings:load_group_ranks").setLabel("Load group ranks").setStyle(ButtonStyle.Primary).setDisabled(!s.group_id),
+    new ButtonBuilder().setCustomId("tyra_settings:game_key").setLabel(s.roblox_api_secret_hash ? "Rotate game key" : "Generate game key").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("tyra_settings:generate_script").setLabel("Generate script").setStyle(ButtonStyle.Success)
+  ));
+  card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:developer").setLabel("Back").setStyle(ButtonStyle.Secondary)
   ));
   return card;
+}
+async function fetchRobloxGroupRoles(groupId) {
+  if (!/^\\d+$/.test(String(groupId || ""))) throw new Error("Add a valid Roblox group ID in General settings first.");
+  const response = await fetch("https://groups.roblox.com/v1/groups/" + encodeURIComponent(groupId) + "/roles");
+  if (!response.ok) throw new Error("Roblox could not load this group's ranks (HTTP " + response.status + ").");
+  const data = await response.json();
+  const roles = Array.isArray(data.roles) ? data.roles : [];
+  if (!roles.length) throw new Error("No ranks were returned for this group.");
+  return roles.filter(role => Number.isInteger(Number(role.rank))).sort((a, b) => Number(a.rank) - Number(b.rank));
 }
 function bloxlinkKeyModal() {
   return new ModalBuilder().setCustomId("tyra_settings:modal_bloxlink_key").setTitle("Bloxlink API key").addComponents(
@@ -678,7 +699,29 @@ async function handleSettingsInteraction(i) {
     await save();
     return i.reply({ components: [makeCard("Game Key Generated", "Copy this into Roblox Creator Hub as a Secret named TYRA_GAME_KEY. It is only shown once.\n\n" + secret + "\n\nEndpoint: HTTPS address not configured yet. Do not paste the current HTTP address into Roblox; Roblox requires HTTPS.")], flags: v2Flags(true) });
   }
-  if (action === "activity_roles" && i.isRoleSelectMenu()) { s.activity_role_ids = [...i.values]; await save(); return i.update({ components: [settingsRoblox(s)] }); }
+  if (action === "load_group_ranks") {
+    await i.deferUpdate();
+    try {
+      const roles = await fetchRobloxGroupRoles(s.group_id);
+      await i.editReply({ components: [settingsRoblox(s, roles)] });
+    } catch (error) {
+      await i.followUp({ components: [makeCard("Could not load ranks", error.message)], flags: v2Flags(true) }).catch(() => {});
+    }
+    return;
+  }
+  if (action === "minimum_group_rank" && i.isStringSelectMenu()) {
+    const selectedRank = Number(i.values[0]);
+    if (!Number.isInteger(selectedRank) || selectedRank < 0 || selectedRank > 255) {
+      return i.reply({ components: [makeCard("Invalid rank", "Choose a rank from your Roblox group.")], flags: v2Flags(true) });
+    }
+    const roles = await fetchRobloxGroupRoles(s.group_id).catch(() => []);
+    const selected = roles.find(role => Number(role.rank) === selectedRank);
+    s.min_group_rank = selectedRank;
+    s.min_group_rank_name = selected?.name || ("Rank " + selectedRank);
+    delete s.activity_role_ids;
+    await save();
+    return i.update({ components: [settingsRoblox(s)] });
+  }
   if (action === "bloxlink_key") return i.showModal(bloxlinkKeyModal());
   if (action === "modal_bloxlink_key" && i.isModalSubmit()) {
     const key = i.fields.getTextInputValue("api_key").trim();
@@ -781,13 +824,13 @@ async function handleSettingsInteraction(i) {
 async function findStaffDiscordMember(guildId, robloxUserId) {
   const entry = Object.entries(store().links || {}).find(([key, link]) => key.startsWith(guildId + ":") && String(link.roblox_user_id || "") === String(robloxUserId));
   if (!entry) return null;
-  const discordUserId = entry[0].slice(guildId.length + 1);
-  const allowed = roleIdList(getSettings(guildId).activity_role_ids);
-  if (!allowed.length) return null;
-  const guild = await client.guilds.fetch(guildId).catch(() => null);
-  const member = guild ? await guild.members.fetch(discordUserId).catch(() => null) : null;
-  if (!member || !allowed.some(id => member.roles.cache.has(id))) return null;
-  return { discordUserId };
+  const settings = getSettings(guildId);
+  const minimumRank = Number(settings.min_group_rank);
+  if (settings.min_group_rank === null || settings.min_group_rank === undefined || !Number.isInteger(minimumRank)) return null;
+  const link = entry[1];
+  const memberRank = Number(link.rank);
+  if (!Number.isInteger(memberRank) || memberRank < minimumRank) return null;
+  return { discordUserId: entry[0].slice(guildId.length + 1) };
 }
 function apiJson(res, status, body) { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); }
 async function handleRobloxHttp(req, res) {
