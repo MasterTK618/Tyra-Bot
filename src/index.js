@@ -225,8 +225,16 @@ async function handle(i) {
     const messageGoal = Number(s.weekly_messages || 0);
     const messageProgress = messagesThisWeek(i.guildId, user.id);
     const minuteGoal = Number(s.weekly_minutes ?? 60);
-    const goalDone = week.minutes >= minuteGoal;
-    const messagesDone = messageGoal > 0 && messageProgress >= messageGoal;
+    const teamGoals = (memberTeam?.requirements || []).filter(goal => Number(goal.amount) > 0);
+    const metricValues = { minutes: week.minutes, sessions: week.sessions, messages: messageProgress };
+    const activeGoals = teamGoals.length ? teamGoals : [
+      { metric: "minutes", amount: minuteGoal },
+      ...(messageGoal > 0 ? [{ metric: "messages", amount: messageGoal }] : [])
+    ];
+    const goalLines = activeGoals.map(goal => {
+      const metric = ["minutes", "sessions", "messages"].includes(goal.metric) ? goal.metric : "minutes";
+      return "**" + metric.toUpperCase() + "**  " + metricValues[metric] + " / " + goal.amount + " " + metric + "  " + (metricValues[metric] >= Number(goal.amount) ? "🟢" : "🔵");
+    });
 
     const profileCard = makeCard(
       name === "profile" ? "Activity Profile" : "Weekly Requirements",
@@ -248,12 +256,9 @@ async function handle(i) {
 
     if (memberTeam) addCardText(profileCard, "**TEAM**  " + memberTeam.name);
     const statsText = "**THIS WEEK**  " + week.minutes + " min  ·  " + week.sessions + " sessions" +
-      "\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions" +
-      "\n**WEEKLY GOAL**  " + week.minutes + " / " + minuteGoal + " min  " + (goalDone ? "🟢" : "🔵");
+      "\n**LIFETIME**  " + life.minutes + " min  ·  " + life.sessions + " sessions";
     addCardText(profileCard, statsText);
-    if (messageGoal > 0) {
-      addCardText(profileCard, "**MESSAGES**  " + messageProgress + " / " + messageGoal + "  " + (messagesDone ? "🟢" : "🔵"));
-    }
+    addCardText(profileCard, "**WEEKLY REQUIREMENTS**\n" + goalLines.join("\n"));
     return i.reply({ components: [profileCard], flags: v2Flags(name === "requirements"), allowedMentions: { parse: [] } });
   }
 
@@ -263,12 +268,15 @@ async function handle(i) {
     const rows = allRows;
     const required = Number(s.weekly_minutes ?? 60);
     const messageRequired = Number(s.weekly_messages || 0);
-    const formatRow = (r, n, report = false) => {
-      const passed = r.minutes >= required && (messageRequired <= 0 || r.messages >= messageRequired);
+    const formatRow = (r, n, report = false, team = null) => {
+      const goals = (team?.requirements || []).filter(goal => Number(goal.amount) > 0);
+      const checks = goals.length ? goals : [{ metric: "minutes", amount: required }, ...(messageRequired > 0 ? [{ metric: "messages", amount: messageRequired }] : [])];
+      const values = { minutes: r.minutes, sessions: r.sessions, messages: r.messages };
+      const passed = checks.every(goal => values[goal.metric] >= Number(goal.amount));
       return (report ? (passed ? "🟢 " : "🔴 ") : (n + 1) + ". ") +
         "<@" + r.userId + "> — " + r.minutes + " min, " + r.sessions + " sessions" +
-        (messageRequired > 0 ? ", " + r.messages + " messages" : "") +
-        (report ? " / " + required + " min" + (messageRequired > 0 ? " · " + messageRequired + " messages" : "") : "");
+        (r.messages > 0 ? ", " + r.messages + " messages" : "") +
+        (report ? " · " + checks.map(goal => values[goal.metric] + "/" + goal.amount + " " + goal.metric).join(" · ") : "");
     };
     const board = makeCard(name === "leaderboard" ? "Weekly Leaderboard" : "Weekly Activity Report",
       "Activity standings for this server · Week of " + weekStartEastern().toLocaleDateString());
@@ -279,7 +287,7 @@ async function handle(i) {
         const teamRows = rows.filter(r => teamIds.has(r.userId)).slice(0, 10);
         for (const r of teamRows) assigned.add(r.userId);
         addCardText(board, "**" + team.name.toUpperCase() + "**" +
-          (teamRows.length ? "\n" + teamRows.map((r, n) => formatRow(r, n)).join("\n") : "\nNo activity this week."));
+          (teamRows.length ? "\n" + teamRows.map((r, n) => formatRow(r, n, name === "activityreport", team)).join("\n") : "\nNo activity this week."));
       }
       const unassigned = rows.filter(r => !assigned.has(r.userId)).slice(0, 10);
       if (unassigned.length) addCardText(board, "**UNASSIGNED**\n" + unassigned.map((r, n) => formatRow(r, n)).join("\n"));
@@ -438,7 +446,9 @@ function settingsTeams(s, selectedTeamId = null) {
   }
   if (selected) {
     const members = (selected.member_ids || []).map(id => "<@" + id + ">").join(", ");
+    const requirements = (selected.requirements || []).filter(goal => Number(goal.amount) > 0);
     addCardText(card, "**Selected team: " + selected.name + "**\n" + (members || "No members assigned.") +
+      "\n\n**Requirements**\n" + (requirements.length ? requirements.map((goal, index) => (index + 1) + ". " + goal.amount + " " + goal.metric).join("\n") : "Not set.") +
       "\n\nSelect members below to add them. Members are assigned to one team at a time.");
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
       new UserSelectMenuBuilder().setCustomId("tyra_settings:team_members:" + selected.id).setPlaceholder("Add members to " + selected.name).setMinValues(1).setMaxValues(25)
@@ -447,11 +457,23 @@ function settingsTeams(s, selectedTeamId = null) {
       new UserSelectMenuBuilder().setCustomId("tyra_settings:team_remove_members:" + selected.id).setPlaceholder("Remove members from " + selected.name).setMinValues(1).setMaxValues(25)
     ));
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId("tyra_settings:team_requirements:" + selected.id).setLabel("Set requirements").setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId("tyra_settings:team_delete:" + selected.id).setLabel("Delete team").setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId("tyra_settings:teams").setLabel("Done").setStyle(ButtonStyle.Secondary)
     ));
   }
   return card;
+}
+function teamRequirementsModal(team) {
+  const goals = team.requirements || [];
+  const first = goals[0] || { metric: "minutes", amount: 60 };
+  const second = goals[1] || { metric: "sessions", amount: 0 };
+  return new ModalBuilder().setCustomId("tyra_settings:modal_team_requirements:" + team.id).setTitle("Team requirements").addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_1").setLabel("Requirement 1 type (minutes/sessions/messages)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(first.metric || "minutes")),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("amount_1").setLabel("Requirement 1 amount (0 = off)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setValue(String(first.amount ?? 0))),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_2").setLabel("Requirement 2 type (minutes/sessions/messages)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(second.metric || "sessions")),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("amount_2").setLabel("Requirement 2 amount (0 = off)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setValue(String(second.amount ?? 0)))
+  );
 }
 function teamCreateModal() {
   return new ModalBuilder().setCustomId("tyra_settings:modal_team_create").setTitle("Create activity team").addComponents(
@@ -764,6 +786,27 @@ async function handleSettingsInteraction(i) {
     return i.update({ components: [settingsTeams(s, team.id)] });
   }
   if (action === "team_select" && i.isStringSelectMenu()) return i.update({ components: [settingsTeams(s, i.values[0])] });
+  if (action.startsWith("team_requirements:")) {
+    const team = (s.teams || []).find(item => item.id === action.slice("team_requirements:".length));
+    if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
+    return i.showModal(teamRequirementsModal(team));
+  }
+  if (action.startsWith("modal_team_requirements:") && i.isModalSubmit()) {
+    const teamId = action.slice("modal_team_requirements:".length);
+    const team = (s.teams || []).find(item => item.id === teamId);
+    if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
+    const metric1 = i.fields.getTextInputValue("metric_1").trim().toLowerCase();
+    const metric2 = i.fields.getTextInputValue("metric_2").trim().toLowerCase();
+    const amount1 = Number(i.fields.getTextInputValue("amount_1").trim());
+    const amount2 = Number(i.fields.getTextInputValue("amount_2").trim());
+    const validMetrics = ["minutes", "sessions", "messages"];
+    if (!validMetrics.includes(metric1) || !validMetrics.includes(metric2)) return i.reply({ components: [makeCard("Invalid requirement type", "Use minutes, sessions, or messages for each requirement.")], flags: v2Flags(true) });
+    if (![amount1, amount2].every(value => Number.isInteger(value) && value >= 0 && value <= 100000)) return i.reply({ components: [makeCard("Invalid requirement amount", "Enter a whole number from 0 to 100,000. Use 0 to disable a requirement.")], flags: v2Flags(true) });
+    if (amount1 > 0 && amount2 > 0 && metric1 === metric2) return i.reply({ components: [makeCard("Duplicate requirement", "Choose two different requirement types.")], flags: v2Flags(true) });
+    team.requirements = [{ metric: metric1, amount: amount1 }, { metric: metric2, amount: amount2 }];
+    await save();
+    return i.update({ components: [settingsTeams(s, teamId)] });
+  }
   if (action.startsWith("team_members:") && i.isUserSelectMenu()) {
     const teamId = action.slice("team_members:".length);
     const team = (s.teams || []).find(item => item.id === teamId);
