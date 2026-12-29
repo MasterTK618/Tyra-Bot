@@ -221,7 +221,9 @@ async function handle(i) {
     const link = store().links[i.guildId + ":" + user.id];
     const rank = link?.rank_name || link?.rank || "Not synced";
     const teams = Array.isArray(s.teams) ? s.teams : [];
-    const memberTeam = teams.find(team => (team.member_ids || []).includes(user.id));
+    const guildMember = await i.guild.members.fetch(user.id).catch(() => null);
+    const memberRoleIds = new Set(guildMember ? [...guildMember.roles.cache.keys()] : []);
+    const memberTeam = teams.find(team => (team.role_ids || []).some(roleId => memberRoleIds.has(roleId)));
     const messageGoal = Number(s.weekly_messages || 0);
     const messageProgress = messagesThisWeek(i.guildId, user.id);
     const minuteGoal = Number(s.weekly_minutes ?? 60);
@@ -283,9 +285,15 @@ async function handle(i) {
     if (Array.isArray(s.teams) && s.teams.length) {
       const assigned = new Set();
       for (const team of s.teams) {
-        const teamIds = new Set(team.member_ids || []);
-        const teamRows = rows.filter(r => teamIds.has(r.userId)).slice(0, 10);
-        for (const r of teamRows) assigned.add(r.userId);
+        const roleIds = new Set(team.role_ids || []);
+        const teamRows = [];
+        for (const r of rows) {
+          const member = await i.guild.members.fetch(r.userId).catch(() => null);
+          if (member && [...member.roles.cache.keys()].some(roleId => roleIds.has(roleId))) {
+            assigned.add(r.userId);
+            if (teamRows.length < 10) teamRows.push(r);
+          }
+        }
         addCardText(board, "**" + team.name.toUpperCase() + "**" +
           (teamRows.length ? "\n" + teamRows.map((r, n) => formatRow(r, n, name === "activityreport", team)).join("\n") : "\nNo activity this week."));
       }
@@ -432,7 +440,7 @@ function settingsTeams(s, selectedTeamId = null) {
   const selected = s.teams.find(team => team.id === selectedTeamId) || null;
   const card = panelContainer("ACTIVITY TEAMS", "Create teams and assign members to organize their activity profiles.");
   addCardText(card, s.teams.length
-    ? s.teams.map(team => "**" + team.name + "**  ·  " + (team.member_ids || []).length + " members").join("\n")
+    ? s.teams.map(team => "**" + team.name + "**  ·  " + (team.role_ids || []).length + " roles").join("\n")
     : "No teams created yet.");
   card.addActionRowComponents(new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId("tyra_settings:team_create").setLabel("Create team").setStyle(ButtonStyle.Success),
@@ -441,20 +449,18 @@ function settingsTeams(s, selectedTeamId = null) {
   if (s.teams.length) {
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
       new StringSelectMenuBuilder().setCustomId("tyra_settings:team_select").setPlaceholder("Choose a team to manage")
-        .addOptions(s.teams.slice(0, 25).map(team => ({ label: team.name.slice(0, 100), value: team.id, description: (team.member_ids || []).length + " members", default: selected?.id === team.id })))
+        .addOptions(s.teams.slice(0, 25).map(team => ({ label: team.name.slice(0, 100), value: team.id, description: (team.role_ids || []).length + " roles", default: selected?.id === team.id })))
     ));
   }
   if (selected) {
-    const members = (selected.member_ids || []).map(id => "<@" + id + ">").join(", ");
+    const roleIds = selected.role_ids || [];
+    const roleMentions = roleIds.map(id => "<@&" + id + ">").join(", ");
     const requirements = (selected.requirements || []).filter(goal => Number(goal.amount) > 0);
-    addCardText(card, "**Selected team: " + selected.name + "**\n" + (members || "No members assigned.") +
+    addCardText(card, "**Selected team: " + selected.name + "**\n**Assigned roles**\n" + (roleMentions || "No roles assigned.") +
       "\n\n**Requirements**\n" + (requirements.length ? requirements.map((goal, index) => (index + 1) + ". " + goal.amount + " " + goal.metric).join("\n") : "Not set.") +
-      "\n\nSelect members below to add them. Members are assigned to one team at a time.");
+      "\n\nMembers with these Discord roles will automatically belong to this team.");
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
-      new UserSelectMenuBuilder().setCustomId("tyra_settings:team_members:" + selected.id).setPlaceholder("Add members to " + selected.name).setMinValues(1).setMaxValues(25)
-    ));
-    card.addActionRowComponents(new ActionRowBuilder().addComponents(
-      new UserSelectMenuBuilder().setCustomId("tyra_settings:team_remove_members:" + selected.id).setPlaceholder("Remove members from " + selected.name).setMinValues(1).setMaxValues(25)
+      new RoleSelectMenuBuilder().setCustomId("tyra_settings:team_roles:" + selected.id).setPlaceholder("Select roles for " + selected.name).setMinValues(0).setMaxValues(25).setDefaultRoles(...roleIds)
     ));
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId("tyra_settings:team_requirements:" + selected.id).setLabel("Set requirements").setStyle(ButtonStyle.Primary),
@@ -780,7 +786,7 @@ async function handleSettingsInteraction(i) {
       return i.reply({ components: [makeCard("Team already exists", "Choose a different name.")], flags: v2Flags(true) });
     }
     if (s.teams.length >= 25) return i.reply({ components: [makeCard("Team limit reached", "A server can have up to 25 teams right now.")], flags: v2Flags(true) });
-    const team = { id: crypto.randomUUID(), name, member_ids: [] };
+    const team = { id: crypto.randomUUID(), name, role_ids: [], requirements: [] };
     s.teams.push(team);
     await save();
     return i.update({ components: [settingsTeams(s, team.id)] });
@@ -807,20 +813,12 @@ async function handleSettingsInteraction(i) {
     await save();
     return i.update({ components: [settingsTeams(s, teamId)] });
   }
-  if (action.startsWith("team_members:") && i.isUserSelectMenu()) {
-    const teamId = action.slice("team_members:".length);
+  if (action.startsWith("team_roles:") && i.isRoleSelectMenu()) {
+    const teamId = action.slice("team_roles:".length);
     const team = (s.teams || []).find(item => item.id === teamId);
     if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
-    for (const other of s.teams) if (other.id !== teamId) other.member_ids = (other.member_ids || []).filter(id => !i.values.includes(id));
-    team.member_ids = [...new Set([...(team.member_ids || []), ...i.values])];
-    await save();
-    return i.update({ components: [settingsTeams(s, teamId)] });
-  }
-  if (action.startsWith("team_remove_members:") && i.isUserSelectMenu()) {
-    const teamId = action.slice("team_remove_members:".length);
-    const team = (s.teams || []).find(item => item.id === teamId);
-    if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
-    team.member_ids = (team.member_ids || []).filter(id => !i.values.includes(id));
+    for (const other of s.teams) if (other.id !== teamId) other.role_ids = (other.role_ids || []).filter(id => !i.values.includes(id));
+    team.role_ids = [...new Set(i.values)];
     await save();
     return i.update({ components: [settingsTeams(s, teamId)] });
   }
