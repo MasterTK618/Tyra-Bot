@@ -235,7 +235,7 @@ async function handle(i) {
     ];
     const goalLines = activeGoals.map(goal => {
       const metric = ["minutes", "sessions", "messages"].includes(goal.metric) ? goal.metric : "minutes";
-      return "**" + metric.toUpperCase() + "**  " + metricValues[metric] + " / " + goal.amount + " " + metric + "  " + (metricValues[metric] >= Number(goal.amount) ? "🟢" : "🔵");
+      return "**" + requirementMetricLabel(metric).toUpperCase() + "**  " + metricValues[metric] + " / " + goal.amount + "  " + (metricValues[metric] >= Number(goal.amount) ? "🟢" : "🔵");
     });
 
     const profileCard = makeCard(
@@ -457,7 +457,7 @@ function settingsTeams(s, selectedTeamId = null) {
     const roleMentions = roleIds.map(id => "<@&" + id + ">").join(", ");
     const requirements = (selected.requirements || []).filter(goal => Number(goal.amount) > 0);
     addCardText(card, "**Selected team: " + selected.name + "**\n**Assigned roles**\n" + (roleMentions || "No roles assigned.") +
-      "\n\n**Requirements**\n" + (requirements.length ? requirements.map((goal, index) => (index + 1) + ". " + goal.amount + " " + goal.metric).join("\n") : "Not set.") +
+      "\n\n**Requirements**\n" + (requirements.length ? requirements.map((goal, index) => (index + 1) + ". " + goal.amount + " " + requirementMetricLabel(goal.metric)).join("\n") : "Not set.") +
       "\n\nMembers with these Discord roles will automatically belong to this team.");
     card.addActionRowComponents(new ActionRowBuilder().addComponents(
       new RoleSelectMenuBuilder().setCustomId("tyra_settings:team_roles:" + selected.id).setPlaceholder("Select roles for " + selected.name).setMinValues(0).setMaxValues(25).setDefaultRoles(...roleIds)
@@ -470,14 +470,24 @@ function settingsTeams(s, selectedTeamId = null) {
   }
   return card;
 }
+function requirementMetricLabel(metric) {
+  return ({ minutes: "Minutes Ingame", sessions: "Sessions", messages: "Discord Messages" })[metric] || "Minutes Ingame";
+}
+function normalizeRequirementMetric(metric) {
+  const value = String(metric || "").trim().toLowerCase();
+  if (["minutes", "minute", "minutes ingame", "ingame minutes", "in-game minutes"].includes(value)) return "minutes";
+  if (["sessions", "session"].includes(value)) return "sessions";
+  if (["messages", "message", "discord messages", "discord message"].includes(value)) return "messages";
+  return value;
+}
 function teamRequirementsModal(team) {
   const goals = team.requirements || [];
   const first = goals[0] || { metric: "minutes", amount: 60 };
   const second = goals[1] || { metric: "sessions", amount: 0 };
   return new ModalBuilder().setCustomId("tyra_settings:modal_team_requirements:" + team.id).setTitle("Team requirements").addComponents(
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_1").setLabel("Requirement 1 type (minutes/sessions/messages)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(first.metric || "minutes")),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_1").setLabel("Requirement 1 metric").setPlaceholder("Sessions, Minutes Ingame, Discord Messages").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20).setValue(requirementMetricLabel(normalizeRequirementMetric(first.metric)))),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("amount_1").setLabel("Requirement 1 amount (0 = off)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setValue(String(first.amount ?? 0))),
-    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_2").setLabel("Requirement 2 type (minutes/sessions/messages)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(10).setValue(second.metric || "sessions")),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("metric_2").setLabel("Requirement 2 metric").setPlaceholder("Sessions, Minutes Ingame, Discord Messages").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20).setValue(requirementMetricLabel(normalizeRequirementMetric(second.metric)))),
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("amount_2").setLabel("Requirement 2 amount (0 = off)").setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setValue(String(second.amount ?? 0)))
   );
 }
@@ -801,12 +811,12 @@ async function handleSettingsInteraction(i) {
     const teamId = action.slice("modal_team_requirements:".length);
     const team = (s.teams || []).find(item => item.id === teamId);
     if (!team) return i.reply({ components: [makeCard("Team not found", "Reopen Teams settings and try again.")], flags: v2Flags(true) });
-    const metric1 = i.fields.getTextInputValue("metric_1").trim().toLowerCase();
-    const metric2 = i.fields.getTextInputValue("metric_2").trim().toLowerCase();
+    const metric1 = normalizeRequirementMetric(i.fields.getTextInputValue("metric_1"));
+    const metric2 = normalizeRequirementMetric(i.fields.getTextInputValue("metric_2"));
     const amount1 = Number(i.fields.getTextInputValue("amount_1").trim());
     const amount2 = Number(i.fields.getTextInputValue("amount_2").trim());
     const validMetrics = ["minutes", "sessions", "messages"];
-    if (!validMetrics.includes(metric1) || !validMetrics.includes(metric2)) return i.reply({ components: [makeCard("Invalid requirement type", "Use minutes, sessions, or messages for each requirement.")], flags: v2Flags(true) });
+    if (!validMetrics.includes(metric1) || !validMetrics.includes(metric2)) return i.reply({ components: [makeCard("Invalid requirement type", "Use Sessions, Minutes Ingame, or Discord Messages for each requirement.")], flags: v2Flags(true) });
     if (![amount1, amount2].every(value => Number.isInteger(value) && value >= 0 && value <= 100000)) return i.reply({ components: [makeCard("Invalid requirement amount", "Enter a whole number from 0 to 100,000. Use 0 to disable a requirement.")], flags: v2Flags(true) });
     if (amount1 > 0 && amount2 > 0 && metric1 === metric2) return i.reply({ components: [makeCard("Duplicate requirement", "Choose two different requirement types.")], flags: v2Flags(true) });
     team.requirements = [{ metric: metric1, amount: amount1 }, { metric: metric2, amount: amount2 }];
