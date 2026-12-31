@@ -660,7 +660,19 @@ async function fetchRobloxGroupRoles(groupId) {
   const data = await response.json();
   const roles = Array.isArray(data.roles) ? data.roles : [];
   if (!roles.length) throw new Error("No ranks were returned for this group.");
-  return roles.filter(role => Number.isInteger(Number(role.rank))).sort((a, b) => Number(a.rank) - Number(b.rank));
+
+  // Discord select menus require every option value to be unique.
+  // Keep one Roblox role per rank and reject missing/invalid rank values.
+  const seenRanks = new Set();
+  return roles
+    .filter(role => {
+      if (role.rank === null || role.rank === undefined || role.rank === "") return false;
+      const rank = Number(role.rank);
+      if (!Number.isInteger(rank) || rank < 0 || rank > 255 || seenRanks.has(rank)) return false;
+      seenRanks.add(rank);
+      return true;
+    })
+    .sort((a, b) => Number(a.rank) - Number(b.rank));
 }
 function bloxlinkKeyModal() {
   return new ModalBuilder().setCustomId("tyra_settings:modal_bloxlink_key").setTitle("Bloxlink API key").addComponents(
